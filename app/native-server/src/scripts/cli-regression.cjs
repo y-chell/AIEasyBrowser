@@ -43,7 +43,7 @@ function runProcess(executable, args, label, options = {}) {
     timeout: options.timeoutMs || CHILD_TIMEOUT_MS,
     maxBuffer: 1024 * 1024,
     windowsHide: true,
-    env: process.env,
+    env: { ...process.env, AIEASYBROWSER_USAGE_SOURCE: 'test' },
   });
   return {
     status: child.status,
@@ -72,7 +72,7 @@ function startCli(session, args) {
   const child = spawn(process.execPath, commandArgs, {
     cwd: path.resolve(__dirname, '..', '..'),
     windowsHide: true,
-    env: process.env,
+    env: { ...process.env, AIEASYBROWSER_USAGE_SOURCE: 'test' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stdout = '';

@@ -16,6 +16,7 @@ const path = require('node:path');
 
 const logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aieasybrowser-jest-log-'));
 process.env.AIEASYBROWSER_LOG_DIR = logDir;
+process.env.AIEASYBROWSER_USAGE_SOURCE = 'test';
 
 afterAll(() => {
   if (path.dirname(resolveReal(logDir)) === path.resolve(os.tmpdir())) {

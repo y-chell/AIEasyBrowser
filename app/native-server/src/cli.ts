@@ -10,8 +10,18 @@ import {
 import { BrowserType, parseBrowserType } from './scripts/browser-config';
 import { runDoctor } from './scripts/doctor';
 import { runReport } from './scripts/report';
-import { registerBrowserCommands, BROWSER_COMMAND_NAMES, browserExitCode } from './browser/cli';
+import {
+  registerBrowserCommands,
+  BROWSER_COMMAND_NAMES,
+  browserExitCode,
+  recordRejectedUsage,
+} from './browser/cli';
 import { BrowserCommandError, browserFailure } from './browser/protocol';
+
+// Subcommands copy the exit callback when they are created.
+const browserInvocation = process.argv.slice(2).some((arg) => BROWSER_COMMAND_NAMES.has(arg));
+program.exitOverride();
+if (browserInvocation) program.configureOutput({ outputError: () => undefined });
 
 program
   .version(require('../package.json').version)
@@ -128,10 +138,6 @@ program
 
 registerBrowserCommands(program);
 
-const browserInvocation = process.argv.slice(2).some((arg) => BROWSER_COMMAND_NAMES.has(arg));
-program.exitOverride();
-if (browserInvocation) program.configureOutput({ outputError: () => undefined });
-
 async function main() {
   try {
     await program.parseAsync(process.argv);
@@ -146,6 +152,7 @@ async function main() {
       error instanceof BrowserCommandError ? error.code : 'INVALID_ARGUMENT',
       error instanceof Error ? error.message : String(error),
     );
+    recordRejectedUsage(program, response);
     process.stdout.write(`${JSON.stringify(response)}\n`);
     process.exitCode = browserExitCode(response);
   }

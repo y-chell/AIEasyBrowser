@@ -11,7 +11,12 @@ import {
   readCliInput,
   registerBrowserCommands,
   requestBrowserCommand,
+  recordRejectedUsage,
 } from './cli';
+import { readFeedback, readUsage } from './insights';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import { getLogFilePath } from '../util/diag-log';
 
 jest.mock('./display-awake', () => ({
   ...jest.requireActual<typeof import('./display-awake')>('./display-awake'),
@@ -47,6 +52,121 @@ async function parse(argv: string[]) {
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
+  test('a locked usage log does not change or replay a completed browser result', async () => {
+    const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const lock = getLogFilePath() + '.lock';
+    fs.writeFileSync(lock, 'fixture');
+    try {
+      await parse(['act', '[{"op":"click","ref":"fixture"}]', '--no-scan']);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(stdout.mock.calls[0][0] as string).ok).toBe(true);
+      expect(process.exitCode).toBe(0);
+      expect(
+        stderr.mock.calls.some(([message]) => String(message).includes('log write failed')),
+      ).toBe(true);
+    } finally {
+      fs.unlinkSync(lock);
+    }
+  });
+  test('retains the server correlation ID in CLI output and logs exactly one completion', async () => {
+    const requestId = randomUUID();
+    fetchMock.mockResolvedValue(
+      new Response('{"ok":true,"result":{"truncated":true}}', {
+        headers: { 'x-aieasybrowser-request-id': requestId },
+      }),
+    );
+    const before = readUsage().records.length;
+    await parse(['scan']);
+    expect(JSON.parse(stdout.mock.calls[0][0] as string).requestId).toBe(requestId);
+    const rows = readUsage().records;
+    expect(rows).toHaveLength(before + 1);
+    expect(rows.find((row) => row.requestId === requestId)).toMatchObject({
+      tool: 'scan',
+      truncated: true,
+      source: 'test',
+    });
+  });
+  test('captures connection failures without sending a second request', async () => {
+    fetchMock.mockRejectedValue(new Error('offline'));
+    const before = new Set(readUsage().records.map((row) => row.requestId));
+    await parse(['health']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readUsage().records.filter((row) => !before.has(row.requestId))).toEqual([
+      expect.objectContaining({
+        requestId: JSON.parse(stdout.mock.calls[0][0] as string).requestId,
+        ok: false,
+        code: 'CONNECTION_FAILED',
+        actionStatus: 'unknown',
+      }),
+    ]);
+  });
+  test('records final screenshot processing failure while preserving completed action and ID', async () => {
+    const requestId = randomUUID();
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          result: { actionStatus: 'completed', completed: 1, view: { invalid: true } },
+        }),
+        { headers: { 'x-aieasybrowser-request-id': requestId } },
+      ),
+    );
+    await parse(['act', '[{"op":"click","ref":"fixture"}]', '--view']);
+    expect(JSON.parse(stdout.mock.calls[0][0] as string)).toMatchObject({
+      requestId,
+      ok: false,
+      actionStatus: 'completed',
+      completed: 1,
+      phase: 'view',
+    });
+    expect(readUsage().records.find((row) => row.requestId === requestId)).toMatchObject({
+      ok: false,
+      actionStatus: 'completed',
+      completed: 1,
+      phase: 'view',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  test('feedback and insights work offline and do not add browser calls', async () => {
+    const command = new Command().exitOverride();
+    registerBrowserCommands(command);
+    await command.parseAsync(
+      [
+        '--session',
+        'offline',
+        'feedback',
+        '{"goal":"submit","problem":"offline bridge","outcome":"blocked"}',
+      ],
+      { from: 'user' },
+    );
+    const saved = JSON.parse(stdout.mock.calls[0][0] as string).result;
+    expect(readFeedback(saved.id).records[0].feedback.outcome).toBe('blocked');
+    const summary = new Command().exitOverride();
+    registerBrowserCommands(summary);
+    await summary.parseAsync(['insights', '--json', '--source', 'test'], { from: 'user' });
+    expect(
+      JSON.parse(stdout.mock.calls[1][0] as string).result.feedback.some(
+        (note: { id: string }) => note.id === saved.id,
+      ),
+    ).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  test('captures CLI argument rejection without persisting raw arguments', async () => {
+    const command = new Command().exitOverride().configureOutput({ writeErr: () => undefined });
+    registerBrowserCommands(command);
+    await expect(
+      command.parseAsync(['scan', '--limit', 'PRIVATE_INVALID'], { from: 'user' }),
+    ).rejects.toThrow();
+    recordRejectedUsage(command, {
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT', message: 'PRIVATE_INVALID' },
+      actionStatus: 'not_started',
+    });
+    expect(
+      readUsage().records.some((row) => row.code === 'INVALID_ARGUMENT' && row.tool === 'scan'),
+    ).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   test('does not interpret an arbitrary raw tool view property as a workflow screenshot', async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ ok: true, result: { view: 'page-data' } })),
@@ -54,6 +174,7 @@ describe('browser CLI grammar and HTTP transport', () => {
     await parse(['call', 'chrome_javascript', '{"code":"return {view: \\"page-data\\"}"}']);
     expect(JSON.parse(stdout.mock.calls[0][0] as string)).toEqual({
       ok: true,
+      requestId: expect.any(String),
       result: { view: 'page-data' },
     });
   });
@@ -178,6 +299,7 @@ describe('browser CLI grammar and HTTP transport', () => {
     expect(stdout).toHaveBeenCalledTimes(1);
     expect(JSON.parse(stdout.mock.calls[0][0] as string)).toEqual({
       ok: true,
+      requestId: expect.any(String),
       result: { fixture: true },
     });
     expect(process.exitCode).toBe(0);

@@ -1,10 +1,19 @@
-import { Command, InvalidArgumentError } from 'commander';
+import { Command, InvalidArgumentError, Option } from 'commander';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
+import { randomUUID } from 'node:crypto';
 import { getBridgeBaseUrl, getBridgeAuthHeaders } from '../constant';
 import { BrowserCommandError, browserFailure, type BrowserCommandResponse } from './protocol';
+import { recordUsage, usageScope, usageSourceSchema, uuidSchema } from './usage';
+import {
+  collectInsights,
+  readFeedback,
+  readUsageEvidence,
+  renderInsights,
+  saveFeedback,
+} from './insights';
 
 export const BROWSER_COMMAND_NAMES = new Set([
   'health',
@@ -23,6 +32,8 @@ export const BROWSER_COMMAND_NAMES = new Set([
   'describe',
   'call',
   'session',
+  'feedback',
+  'insights',
 ]);
 
 export function parseInteger(value: string, min: number, max: number): number {
@@ -155,7 +166,10 @@ export async function requestBrowserCommand(
           : payload.ok === false &&
             typeof payload.error?.code === 'string' &&
             typeof payload.error.message === 'string';
-      if (valid && (response.ok || payload.ok === false)) return payload;
+      if (valid && (response.ok || payload.ok === false)) {
+        const requestId = uuidSchema.safeParse(response.headers.get('x-aieasybrowser-request-id'));
+        return requestId.success ? { ...payload, requestId: requestId.data } : payload;
+      }
       if (response.ok) {
         return {
           ...browserFailure('INVALID_RESPONSE', 'Bridge returned an invalid browser response'),
@@ -253,9 +267,47 @@ export function materializeWorkflowView(response: BrowserCommandResponse): Brows
   return { ...response, result: { ...result, view: image.result } };
 }
 
+export function recordRejectedUsage(program: Command, response: BrowserCommandResponse): void {
+  const name = program.args[0];
+  if (!BROWSER_COMMAND_NAMES.has(name) || ['feedback', 'insights'].includes(name)) return;
+  response.requestId ??= randomUUID();
+  const options = program.opts();
+  try {
+    let endpoint = 'invalid';
+    try {
+      endpoint = getBrowserEndpoint(options.url);
+    } catch {
+      /* No connection was attempted. */
+    }
+    recordUsage(
+      {
+        command: ['click', 'fill', 'press'].includes(name) ? 'act' : name,
+        tool: name === 'call' ? program.args[1] : undefined,
+      },
+      response,
+      {
+        session: options.session || 'default',
+        endpoint,
+        source: options.usageSource === 'test' ? 'test' : 'live',
+        durationMs: 0,
+        outputBytes: Buffer.byteLength(JSON.stringify(response) + '\n'),
+        commandName: name,
+      },
+    );
+  } catch {
+    process.stderr.write('[aieasybrowser] usage recording failed; argument error unchanged\n');
+  }
+}
+
 export function registerBrowserCommands(program: Command): void {
   program
     .option('--session <name>', 'Named browser task session', 'default')
+    .addOption(
+      new Option('--usage-source <source>', 'Classify usage records')
+        .choices(['live', 'test'])
+        .env('AIEASYBROWSER_USAGE_SOURCE')
+        .default('live'),
+    )
     .option('--url <url>', 'Loopback bridge URL (default: configured host/port)')
     .option(
       '--timeout <ms>',
@@ -266,6 +318,8 @@ export function registerBrowserCommands(program: Command): void {
 
   const run = async (command: Command, payload: Record<string, unknown>) => {
     const options = command.optsWithGlobals();
+    const started = performance.now();
+    const endpoint = getBrowserEndpoint(options.url);
     const controller = new AbortController();
     const cancel = () => controller.abort();
     process.once('SIGINT', cancel);
@@ -276,9 +330,25 @@ export function registerBrowserCommands(program: Command): void {
         options,
         controller.signal,
       );
+      const requestId = response.requestId ?? randomUUID();
       if (payload.command === 'view') response = materializeView(response);
       else if (payload.view === true) response = materializeWorkflowView(response);
-      process.stdout.write(`${JSON.stringify(response)}\n`);
+      response.requestId = requestId;
+      const output = `${JSON.stringify(response)}\n`;
+      // Usage recording cannot turn a completed browser mutation into a failed action.
+      try {
+        recordUsage(payload, response, {
+          session: options.session,
+          endpoint,
+          source: usageSourceSchema.parse(options.usageSource),
+          durationMs: performance.now() - started,
+          outputBytes: Buffer.byteLength(output),
+          commandName: command.name(),
+        });
+      } catch {
+        process.stderr.write('[aieasybrowser] usage recording failed; browser result unchanged\n');
+      }
+      process.stdout.write(output);
       process.exitCode = browserExitCode(response);
     } finally {
       process.removeListener('SIGINT', cancel);
@@ -469,6 +539,64 @@ export function registerBrowserCommands(program: Command): void {
         ...(options.view ? { view: true } : {}),
       }),
     );
+  program
+    .command('feedback <json>')
+    .description('Save local task feedback and recent call evidence (JSON or @file/@-)')
+    .action((json, _options, command) => {
+      const options = command.optsWithGlobals();
+      const result = saveFeedback(
+        parseCliJson(json),
+        usageScope(options.session, getBrowserEndpoint(options.url)),
+        usageSourceSchema.parse(options.usageSource),
+      );
+      process.stdout.write(JSON.stringify({ ok: true, result }) + '\n');
+      process.exitCode = 0;
+    });
+  program
+    .command('insights')
+    .description('Summarize local browser usage and agent feedback; no browser connection needed')
+    .option('--days <n>', 'Look back 1..365 days', (value) => parseInteger(value, 1, 365), 7)
+    .addOption(
+      new Option('--source <source>', 'Include live, test, or all records')
+        .choices(['live', 'test', 'all'])
+        .default('live'),
+    )
+    .option('--this-session', 'Only the current workspace and named session')
+    .option(
+      '--limit <n>',
+      'Maximum finding/feedback groups, 1..200',
+      (value) => parseInteger(value, 1, 200),
+      20,
+    )
+    .option('--feedback <id>', 'Read one saved feedback record and its evidence')
+    .option('--request <id>', 'Read a retained call and up to ten nearby calls')
+    .option('--json', 'Output structured JSON instead of Markdown')
+    .action((options, command) => {
+      const globals = command.optsWithGlobals();
+      if (options.feedback && options.request)
+        throw new BrowserCommandError('INVALID_ARGUMENT', 'Choose either --feedback or --request');
+      if (options.request) {
+        process.stdout.write(
+          JSON.stringify({ ok: true, result: readUsageEvidence(options.request) }) + '\n',
+        );
+      } else if (options.feedback) {
+        const result = readFeedback(options.feedback).records[0];
+        process.stdout.write(JSON.stringify({ ok: true, result }) + '\n');
+      } else {
+        const result = collectInsights({
+          days: options.days,
+          source: options.source,
+          limit: options.limit,
+          session: options.thisSession
+            ? usageScope(globals.session, getBrowserEndpoint(globals.url)).session
+            : undefined,
+        });
+        process.stdout.write(
+          options.json ? JSON.stringify({ ok: true, result }) + '\n' : renderInsights(result),
+        );
+      }
+      process.exitCode = 0;
+    });
   program
     .command('session')
     .description('Inspect or forget named task sessions')

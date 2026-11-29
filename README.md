@@ -258,9 +258,33 @@ pnpm test:cli-cdp-network
 pnpm test:cli-cdp-storage
 pnpm test:cli-cdp-profile
 pnpm test:cli-analysis
+pnpm test:cli-insights
 ```
 
 `test:cli-regression` needs access to GitHub; the others use local temporary pages only. Scripts touch only the tabs they open and the data they write, and clean everything up at the end; a failure or a failed cleanup exits non-zero.
+
+### Real-task usage and feedback (2026-11-29)
+
+Every browser CLI invocation records local metadata automatically: operation, duration, outcome, error code, output bytes, scan truncation, and explicit-check presence. This works from other projects without setup. Workspace/session/endpoint identifiers are hashed; raw arguments, URLs, scripts, page contents, form values and screenshots are not automatically stored. The returned `requestId` joins a call to bridge diagnostics; failures before connection receive a local CLI ID. A usage-write failure is reported on stderr without changing or retrying the browser action; an explicit feedback-write failure returns an error.
+
+```sh
+aieasybrowser insights
+aieasybrowser insights --days 30 --limit 50 --json
+aieasybrowser --session research insights --this-session --json
+aieasybrowser --session research feedback '{"goal":"Submit a form","problem":"Action succeeded but expected state did not appear","workaround":"Confirmed no submission before using trusted input","outcome":"completed","category":"interaction"}'
+aieasybrowser insights --request <requestId>
+aieasybrowser insights --feedback <feedbackId>
+aieasybrowser --usage-source test --session acceptance health
+aieasybrowser insights --source test
+```
+
+The skill asks agents to leave one short feedback record after repeated attempts, an unexpected workaround, a blocked task, or abandonment, including tasks that eventually succeed in another repository. `feedback` works offline and accepts JSON, `@file`, or `@-`. Required: `goal` (500 characters), `problem` (2000), `outcome` (`completed`, `partial`, `blocked`, `abandoned`). Optional: `workaround` (2000), `category` (`interaction`, `discovery`, `output`, `latency`, `connection`, `documentation`, `other`), and `requestId`. Keep the same working directory, bridge endpoint, session and usage source. Up to 50 matching calls from the last 24 hours are snapshotted; an explicit request ID ends the snapshot at that call and must exist. Missing evidence is reported without discarding otherwise valid feedback. Agents should describe observed difficulties without copying private content.
+
+Storage uses `%LOCALAPPDATA%/aieasybrowser/logs` on Windows, `~/Library/Logs/aieasybrowser` on macOS, and `$XDG_STATE_HOME/aieasybrowser/logs` (or `~/.local/state/aieasybrowser/logs`) on Linux. `AIEASYBROWSER_LOG_DIR` overrides it; use the same directory for CLI and Bridge. Automatic metadata uses the existing `native-server.log`, capped at 5 MiB per file with five archives. `feedback/<UUID>.json` preserves feedback and call metadata independently of log rotation, builds, and restarts. Unfinished temporary writes are not treated as saved feedback. Nothing is automatically uploaded or written to another project's plan.
+
+`insights` defaults to seven days of live usage and 20 finding/feedback groups (`--days 1..365`, `--limit 1..200`, `--source live|test|all`). It groups failures by operation/code and feedback by category/normalized identical problem text, retaining versions, counts, session counts and evidence IDs. Summaries show totals and truncation, with at most five notes per feedback group; use ID-based inspection for details. More than 2000 feedback files causes an explicit limit error; archive reviewed feedback before summarizing. Built-in tests are isolated or labeled `test`; custom scripts must set `AIEASYBROWSER_USAGE_SOURCE=test` or `--usage-source test`.
+
+Three consecutive successful scans/views, scan truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
 
 ## License
 

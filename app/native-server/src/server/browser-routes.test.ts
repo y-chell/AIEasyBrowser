@@ -111,6 +111,7 @@ describe('direct browser HTTP route', () => {
       context: { transport: 'cli' },
     });
     expect(response.headers['mcp-session-id']).toBeUndefined();
+    expect(response.headers['x-aieasybrowser-request-id']).toMatch(/^[a-f0-9-]{36}$/);
   });
   test('rejects a JSON-RPC handshake without creating a session or calling Chrome', async () => {
     const response = await post({

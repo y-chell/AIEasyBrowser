@@ -1,6 +1,6 @@
 {
   "name": "aieasybrowser",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "private": true,
   "packageManager": "pnpm@12.18.0",
   "author": "AIEasyBrowser",
@@ -45,6 +45,7 @@
     "test:cli-cdp-profile": "pnpm --filter aieasybrowser-bridge run test:cli-cdp-profile",
     "test:cli-analysis": "pnpm --filter aieasybrowser-bridge run test:cli-analysis",
     "test:cli-input": "pnpm --filter aieasybrowser-bridge run test:cli-input",
+    "test:cli-insights": "pnpm --filter aieasybrowser-bridge run test:cli-insights",
     "prepare": "husky"
   },
   "devDependencies": {

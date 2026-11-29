@@ -53,6 +53,13 @@ export interface LogFields {
   exitCode?: number;
   hasDocumentId?: boolean;
   signal?: string;
+  version?: string;
+  source?: string;
+  workspace?: string;
+  ok?: boolean;
+  outputBytes?: number;
+  truncated?: boolean;
+  checkRequested?: boolean;
 }
 
 export interface LogRecord extends Record<string, unknown> {
@@ -342,6 +349,19 @@ export function log(level: LogLevel, fields: LogFields): Error | undefined {
   if (errorName) record.errorName = errorName;
   const signal = token(fields.signal);
   if (signal) record.signal = signal;
+  for (const field of ['version', 'source', 'workspace'] as const) {
+    const value = token(fields[field]);
+    if (value) record[field] = value;
+  }
+  for (const field of ['ok', 'truncated', 'checkRequested'] as const) {
+    if (typeof fields[field] === 'boolean') record[field] = fields[field];
+  }
+  if (
+    typeof fields.outputBytes === 'number' &&
+    Number.isSafeInteger(fields.outputBytes) &&
+    fields.outputBytes >= 0
+  )
+    record.outputBytes = fields.outputBytes;
   if (typeof fields.tabId === 'number' && Number.isFinite(fields.tabId))
     record.tabId = fields.tabId;
   if (typeof fields.frameId === 'number' && Number.isFinite(fields.frameId))

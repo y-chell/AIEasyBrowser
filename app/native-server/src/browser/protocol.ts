@@ -158,6 +158,7 @@ export type ActionStatus = 'not_started' | 'completed' | 'partial' | 'unknown';
 
 export interface BrowserCommandResponse {
   ok: boolean;
+  requestId?: string;
   session?: string;
   result?: unknown;
   error?: { code: string; message: string; details?: Record<string, unknown> };

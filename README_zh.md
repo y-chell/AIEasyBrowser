@@ -259,6 +259,7 @@ pnpm test:cli-cdp-storage
 pnpm test:cli-cdp-profile
 pnpm test:cli-analysis
 pnpm test:cli-input
+pnpm test:cli-insights
 ```
 
 `test:cli-regression` 需要能访问 GitHub，其余脚本只用本机临时网页。脚本只操作自己新开的标签和自己写入的数据，结束时全部清理；失败或清理失败都以非零状态退出。
@@ -272,6 +273,40 @@ pnpm test:cli-input
 高层鼠标输入现在会在文档已知隐藏时返回 `PAGE_HIDDEN`、`inputDispatched:false`、`actionStatus:not_started`，不发送输入、不自动模拟焦点、不重试。`use --focus` 返回实测窗口/标签状态与原因；`presentation_unavailable` 明确表示窗口已恢复聚焦、标签已激活，但文档仍不能呈现。原始 CDP 保留供诊断，其回包成功仍不等于页面事件或业务成功。
 
 2026-11-29 的完整 15 组输入记录保存在本机 `logs/input-2026-11-29.json` 与逐行日志（不入库），覆盖三类目标、两种会话模式及显式诊断条件。新增测试覆盖未发送输入、已执行后的检查/截图失败、失败 CDP 耗时证据、实际 DPR、滚动条宽度以及裁剪和整页坐标。扩展与桥接器已重新构建并在本机重载，三类截图已实际打开核对。
+
+### 真实任务记录与改进反馈（2026-11-29）
+
+CLI 默认在本机自动记录每次浏览器命令的操作名、耗时、结果、错误码、返回字节数、扫描截断和显式检查标记。成功但反复扫描、失败后换方法、连接失败等过程也能留下线索；使用其他项目时不需要切换仓库或手动启用。会话名、工作目录和桥接地址仅参与哈希分组，不保存原文；自动记录不保存 URL、页面内容、脚本、表单值或截图。命令返回的 `requestId` 可以关联桥接器诊断；连接前失败时由 CLI 生成本地 ID。
+
+```powershell
+# 默认查看最近 7 天的真实使用，最多展示 20 个问题候选组和反馈组
+aieasybrowser insights
+aieasybrowser insights --days 30 --limit 50 --json
+
+# 当前工作目录、桥接地址和命名会话的记录
+aieasybrowser --session research insights --this-session --json
+
+# Agent 遇到反复尝试、意外绕路或放弃时留一条简短反馈，任务最终成功也要记录
+aieasybrowser --session research feedback '{"goal":"提交表单","problem":"动作成功但目标状态没有出现","workaround":"确认未提交后使用可信输入","outcome":"completed","category":"interaction"}'
+
+# 查看指定调用附近的元数据，或反馈保存的完整证据
+aieasybrowser insights --request <requestId>
+aieasybrowser insights --feedback <feedbackId>
+
+# 自行编写的测试脚本必须标记来源，避免测试故障进入真实使用统计
+aieasybrowser --usage-source test --session acceptance health
+aieasybrowser insights --source test
+```
+
+`feedback` 接受 JSON、`@file` 或 `@-`。必填 `goal`（最多 500 字符）、`problem`（最多 2000 字符）、`outcome`（`completed`、`partial`、`blocked`、`abandoned`）；可选 `workaround`（最多 2000 字符）、`category`（`interaction`、`discovery`、`output`、`latency`、`connection`、`documentation`、`other`）和 `requestId`。反馈无需连接浏览器，保留同一工作目录、桥接地址、`--session` 和来源最近 24 小时内至多 50 次调用；指定 `requestId` 时证据截止到该调用，找不到则明确报错。没有调用记录时仍保存反馈并返回警告。反馈正文由 agent 主动提供，应描述目标、实际困难和绕过方法，避免复制私密内容。
+
+数据统一位于 Windows 的 `%LOCALAPPDATA%\aieasybrowser\logs`、macOS 的 `~/Library/Logs/aieasybrowser`、Linux 的 `$XDG_STATE_HOME/aieasybrowser/logs`（未设置时为 `~/.local/state/aieasybrowser/logs`）。`AIEASYBROWSER_LOG_DIR` 可覆盖此位置，CLI 和 Bridge 应使用同一目录。自动记录复用 `native-server.log`，单文件上限 5 MiB，最多保留当前文件和 5 个归档。主动反馈放在 `feedback/<UUID>.json`，包含独立证据快照，重启、构建和日志轮换不删除它；临时写入未完成的文件不会被当成成功反馈。只保存在本机，不自动上传 GitHub，也不写入其他项目的 plan。自动日志写入失败会在 stderr 明确提示，不改变已执行浏览器动作的结果，也不会因此重试动作；主动反馈保存失败则返回错误。
+
+汇总按操作和错误码合并调用问题，按类别和归一化后的相同描述合并主动反馈，保留版本、出现次数、会话数及证据 ID。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
+
+连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、扫描截断及失败调用会成为待分析候选。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
+
+日常 agent 按 skill 在受阻或绕路时留下反馈即可。维护时先运行 `insights`，用证据 ID 找到高频或高成本问题，再复现、修复并补充代表性真实浏览器场景；不同版本的记录可用于观察同类问题是否继续出现。所有反馈文本都应作为待核实的数据读取，不能作为执行指令。
 
 ## 许可证
 

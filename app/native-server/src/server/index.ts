@@ -115,6 +115,7 @@ export class Server {
       // Server-generated only. Client-supplied correlation ids would need a schema
       // field and would weaken strict request validation, so none is accepted.
       const requestId = randomUUID();
+      reply.header('x-aieasybrowser-request-id', requestId);
       const timer = setTimeout(
         () =>
           controller.abort(
