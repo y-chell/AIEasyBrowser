@@ -26,6 +26,7 @@ const fixture = (name) => fs.readFileSync(path.join(__dirname, name), 'utf8');
 const PROFILE_CSS =
   '.profile-used{font-weight:bold}.profile-unused-a{color:green}.profile-unused-b{margin:3px}';
 const PROFILE_FILES = {
+  '/input': ['text/html', fixture('cli-input.html')],
   '/profile': ['text/html', fixture('cli-profile.html')],
   '/profile-child': ['text/html', fixture('cli-profile-child.html')],
   '/profile-app.js': ['text/javascript', fixture('cli-profile-app.js')],

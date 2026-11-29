@@ -1,3 +1,5 @@
+import { createErrorResponse, type ToolResult } from '@/common/tool-handler';
+
 export interface PageVisibility {
   visibilityState: string;
   hidden: boolean | null;
@@ -46,6 +48,17 @@ export interface FocusVerification {
   /** Verified document visibility/focus only; this does not prove OS pixel presentation. */
   renderingReady: boolean;
   pageVisibility: PageVisibility;
+  windowState?: chrome.windows.Window['state'];
+  windowFocused?: boolean;
+  tabActive?: boolean;
+  reason?:
+    | 'window_minimized'
+    | 'tab_inactive'
+    | 'window_unfocused'
+    | 'document_unfocused'
+    | 'presentation_unavailable'
+    | 'state_unavailable';
+  windowStateError?: string;
   code?: 'PAGE_HIDDEN' | 'FOCUS_NOT_CONFIRMED' | 'FOCUS_UNVERIFIED';
   guidance?: string;
 }
@@ -83,9 +96,37 @@ export async function focusTabAndVerify(
     renderingReady: pageVisibility.hidden === false && pageVisibility.hasFocus === true,
     pageVisibility,
   };
+  try {
+    const currentTab = await chrome.tabs.get(tab.id);
+    result.tabActive = currentTab.active;
+    const currentWindow = await chrome.windows.get(currentTab.windowId);
+    result.windowState = currentWindow.state;
+    result.windowFocused = currentWindow.focused;
+    if (!result.renderingReady) {
+      result.reason =
+        currentWindow.state === 'minimized'
+          ? 'window_minimized'
+          : currentTab.active === false
+            ? 'tab_inactive'
+            : currentWindow.focused === false
+              ? 'window_unfocused'
+              : pageVisibility.hidden === null
+                ? 'state_unavailable'
+                : pageVisibility.hidden === false
+                  ? 'document_unfocused'
+                  : 'presentation_unavailable';
+    }
+  } catch (error) {
+    result.reason = 'state_unavailable';
+    result.windowStateError = error instanceof Error ? error.message : String(error);
+  }
   if (pageVisibility.hidden === true) {
     result.code = 'PAGE_HIDDEN';
     result.guidance = PAGE_HIDDEN_GUIDANCE;
+    if (result.reason === 'presentation_unavailable') {
+      result.guidance +=
+        ' Chrome reports an active tab in a focused, restored window but a hidden document. The extension cannot distinguish OS occlusion, a locked desktop, or a disconnected display/session. Focus emulation is not actual window recovery.';
+    }
   } else if (pageVisibility.hidden === null) {
     result.code = 'FOCUS_UNVERIFIED';
     result.guidance =
@@ -96,4 +137,22 @@ export async function focusTabAndVerify(
       'The page is visible but does not report document focus. Activate the actual Chrome window and tab, then re-check.';
   }
   return result;
+}
+
+/** Do not wait for renderer input ACKs on a document known to be unable to render. */
+export async function hiddenInputFailure(tabId: number): Promise<ToolResult | undefined> {
+  const pageVisibility = await readPageVisibility(tabId);
+  if (pageVisibility.hidden !== true) return undefined;
+  const message = `PAGE_HIDDEN: Mouse input was not sent. ${PAGE_HIDDEN_GUIDANCE}`;
+  return {
+    ...createErrorResponse(message),
+    structuredContent: {
+      success: false,
+      code: 'PAGE_HIDDEN',
+      error: message,
+      inputDispatched: false,
+      pageVisibility,
+      guidance: PAGE_HIDDEN_GUIDANCE,
+    },
+  };
 }

@@ -116,6 +116,16 @@ interface CdpScreenshotResult {
   heightCss: number;
   pageDetails: ScreenshotPageDetails;
   truncated?: boolean;
+  geometry: {
+    measuredAt: number;
+    captureStartedAt: number;
+    captureFinishedAt: number;
+    document: { url: string; timeOrigin: number };
+    cssViewport: { width: number; height: number };
+    scroll: { x: number; y: number };
+    devicePixelRatio: number;
+    clip: { x: number; y: number; width: number; height: number };
+  };
 }
 
 const PAGE_DETAILS_REQUIRED_FIELDS: Array<keyof ScreenshotPageDetails> = [
@@ -275,6 +285,41 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         };
       }
 
+      const measurement: any = await send('Runtime.evaluate', {
+        expression:
+          '({devicePixelRatio, scrollX, scrollY, width: innerWidth, height: innerHeight, url: location.href, timeOrigin: performance.timeOrigin, measuredAt: Date.now()})',
+        returnByValue: true,
+      });
+      const geometry = measurement?.result?.value;
+      if (
+        measurement?.exceptionDetails ||
+        !geometry ||
+        ![
+          'devicePixelRatio',
+          'scrollX',
+          'scrollY',
+          'width',
+          'height',
+          'timeOrigin',
+          'measuredAt',
+        ].every((key) => Number.isFinite(geometry[key])) ||
+        geometry.devicePixelRatio <= 0
+      ) {
+        throw new Error('Screenshot viewport returned invalid geometry');
+      }
+      // Unclipped captures include scrollbars; CDP's layout clientWidth excludes them.
+      if (!captureParams.clip) {
+        widthCss = geometry.width;
+        heightCss = geometry.height;
+      }
+      const clip = (captureParams.clip as
+        { x: number; y: number; width: number; height: number } | undefined) ?? {
+        x: visualViewport.pageX ?? geometry.scrollX,
+        y: visualViewport.pageY ?? geometry.scrollY,
+        width: widthCss,
+        height: heightCss,
+      };
+      const captureStartedAt = Date.now();
       const shot: any = await send('Page.captureScreenshot', captureParams).catch((error) => {
         if (signal?.aborted) throw error;
         throw new Error(
@@ -290,14 +335,24 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         dataUrl: `data:image/png;base64,${base64Data}`,
         widthCss,
         heightCss,
+        geometry: {
+          measuredAt: geometry.measuredAt,
+          captureStartedAt,
+          captureFinishedAt: Date.now(),
+          document: { url: geometry.url, timeOrigin: geometry.timeOrigin },
+          cssViewport: { width: geometry.width, height: geometry.height },
+          scroll: { x: geometry.scrollX, y: geometry.scrollY },
+          devicePixelRatio: geometry.devicePixelRatio,
+          clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height },
+        },
         pageDetails: {
           totalWidth,
           totalHeight,
-          viewportWidth,
-          viewportHeight,
-          devicePixelRatio: 1,
-          currentScrollX: Math.round(visualViewport.pageX || layoutViewport.pageX || 0),
-          currentScrollY: Math.round(visualViewport.pageY || layoutViewport.pageY || 0),
+          viewportWidth: geometry.width,
+          viewportHeight: geometry.height,
+          devicePixelRatio: geometry.devicePixelRatio,
+          currentScrollX: geometry.scrollX,
+          currentScrollY: geometry.scrollY,
         },
         truncated,
       };
@@ -354,6 +409,7 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         finalImageHeightCss = cdpCapture.heightCss;
         pageDetails = cdpCapture.pageDetails;
         results.captureEngine = 'cdp';
+        results.geometry = cdpCapture.geometry;
         if (cdpCapture.truncated) results.truncated = true;
       }
 
@@ -482,6 +538,18 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           height: compressed.height,
         };
         results.captureKind = captureKind;
+        if (results.geometry) {
+          const { clip, scroll } = results.geometry;
+          results.geometry.imageToViewport = {
+            scaleX: clip.width / compressed.width,
+            scaleY: clip.height / compressed.height,
+            offsetX: clip.x - scroll.x,
+            offsetY: clip.y - scroll.y,
+          };
+          results.geometry.coordinateSpace = 'top-level-viewport-css';
+          results.geometry.guidance =
+            'viewportX = imageX * scaleX + offsetX; viewportY = imageY * scaleY + offsetY. This is capture-time geometry, invalid after scrolling, navigation, resize or layout changes. Iframe-local coordinates need live iframe offsets; image coordinates already include them. Offscreen points must be scrolled into view and measured again.';
+        }
       }
 
       if (savePng === true) {

@@ -48,6 +48,10 @@ The agent acts on references and selectors instead of guessing coordinates from 
 
 The CLI sends local JSON requests directly, with no protocol handshake and no full tool catalog to preload. `act` runs several actions, checks a postcondition, and returns a fresh scan in one command. The Skill holds the usage rules; advanced tools are looked up with `tools`, `describe`, and `call` only when needed.
 
+`act --view` and `call <tool> <json> --expect <condition> --view` can return an optional screenshot after checking the result. The image is at `result.view.imagePath`; failed checks or captures preserve the completed action status. CDP screenshots include capture-time DPR, viewport, scroll, clip, timestamps and an `imageToViewport` transform. Re-measure after layout, scroll, navigation or resize changes.
+
+High-level mouse input rejects known-hidden documents before dispatch with `PAGE_HIDDEN` and `actionStatus:"not_started"`. `use --focus` reports observed tab/window state and distinguishes a minimized or inactive target from `presentation_unavailable`: a hidden document despite an active tab in a focused restored window. It never silently enables focus emulation. `pnpm test:cli-input` reproduces input timings and verifies the combined workflow on local fixtures; its explicit focus-emulation diagnostic is reverted and does not count as actual foreground validation.
+
 All 49 tools are available through the CLI. What shrinks is the agent's tool-definition context, repeated output, and round trips; each browser action still runs in the same extension, and starting Node still costs time.
 
 ## What it can do

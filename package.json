@@ -44,6 +44,7 @@
     "test:cli-cdp-storage": "pnpm --filter aieasybrowser-bridge run test:cli-cdp-storage",
     "test:cli-cdp-profile": "pnpm --filter aieasybrowser-bridge run test:cli-cdp-profile",
     "test:cli-analysis": "pnpm --filter aieasybrowser-bridge run test:cli-analysis",
+    "test:cli-input": "pnpm --filter aieasybrowser-bridge run test:cli-input",
     "prepare": "husky"
   },
   "devDependencies": {

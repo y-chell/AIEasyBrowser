@@ -143,6 +143,169 @@ async function selectedScan(session = 'task') {
   return (scanned.result as any).elements[0].ref as string;
 }
 
+describe('combined input, expectation and optional view', () => {
+  test('preserves a failed single CDP command timestamp without claiming it was not sent', async () => {
+    await selectedScan();
+    const timing = {
+      method: 'Input.dispatchMouseEvent',
+      sentAt: 100,
+      receivedAt: 5100,
+      elapsedMs: 5000,
+    };
+    send.mockImplementation(async () =>
+      success({ success: false, ...timing, error: { message: 'timeout' } }),
+    );
+    expect(
+      await run({
+        command: 'call',
+        tool: 'chrome_cdp_command',
+        args: { method: timing.method },
+      }),
+    ).toMatchObject({ ok: false, actionStatus: 'unknown', error: { details: timing } });
+  });
+  test('preserves per-command timing and failure evidence for a failed raw CDP batch', async () => {
+    await selectedScan();
+    const results = [
+      {
+        success: true,
+        method: 'Input.dispatchMouseEvent',
+        sentAt: 100,
+        receivedAt: 5100,
+        elapsedMs: 5000,
+      },
+      {
+        success: false,
+        method: 'Input.dispatchMouseEvent',
+        error: { message: 'timeout' },
+        sentAt: 5100,
+        receivedAt: 6100,
+        elapsedMs: 1000,
+      },
+    ];
+    send.mockImplementation(async () =>
+      success({ success: false, results, executedCount: 2, stoppedAt: 1 }),
+    );
+    expect(
+      await run({
+        command: 'call',
+        tool: 'chrome_cdp_batch',
+        args: { commands: [{ method: 'Input.dispatchMouseEvent' }] },
+      }),
+    ).toMatchObject({
+      ok: false,
+      actionStatus: 'unknown',
+      error: { details: { results, executedCount: 2, stoppedAt: 1 } },
+    });
+  });
+  test('uses the explicit tool target for all steps in one workflow', async () => {
+    await selectedScan();
+    send.mockClear();
+    const result = await run({
+      command: 'call',
+      tool: 'chrome_computer',
+      args: { action: 'left_click', tabId: 8, coordinates: { x: 12, y: 14 } },
+      expect: { kind: 'title', value: 'ready' },
+      view: true,
+    });
+    expect(result.ok).toBe(true);
+    expect(result.result).toMatchObject({
+      completed: 1,
+      actionStatus: 'completed',
+      expectation: { passed: true },
+      view: { success: true },
+    });
+    expect(send.mock.calls.map(([p]) => p.name)).toEqual([
+      'chrome_computer',
+      'chrome_assert',
+      'chrome_screenshot',
+    ]);
+    for (const [p] of send.mock.calls) expect(p.args.tabId).toBe(8);
+  });
+  test.each(['chrome_assert', 'chrome_screenshot'])(
+    'keeps completed status when %s fails without replaying input',
+    async (failedTool) => {
+      await selectedScan();
+      send.mockClear();
+      send.mockImplementation(async (p) =>
+        p.name === failedTool ? failure('fixture failure') : defaultReply(p),
+      );
+      const result = await run({
+        command: 'call',
+        tool: 'chrome_computer',
+        args: { action: 'left_click', coordinates: { x: 12, y: 14 } },
+        expect: { kind: 'title', value: 'ready' },
+        view: true,
+      });
+      expect(result).toMatchObject({
+        ok: false,
+        completed: 1,
+        actionStatus: 'completed',
+        phase: failedTool === 'chrome_assert' ? 'expect' : 'view',
+      });
+      expect(send.mock.calls.filter(([p]) => p.name === 'chrome_computer')).toHaveLength(1);
+    },
+  );
+  test('act can omit rescan and return a view after its postcondition', async () => {
+    const ref = await selectedScan();
+    send.mockClear();
+    expect(
+      (
+        await run({
+          command: 'act',
+          actions: [{ op: 'click', ref }],
+          scan: false,
+          view: true,
+          expect: { kind: 'title', value: 'ready' },
+        })
+      ).result,
+    ).toMatchObject({ completed: 1, view: { success: true } });
+    expect(send.mock.calls.map(([p]) => p.name)).toEqual([
+      'chrome_click_element',
+      'chrome_assert',
+      'chrome_screenshot',
+    ]);
+  });
+  test.each([
+    { tool: 'analysis_decode', args: { action: 'base64', text: 'YQ==' } },
+    { tool: 'chrome_close_tabs', args: { tabIds: [7] } },
+  ])('rejects unsupported combined tool $tool before browser IO', async ({ tool, args }) => {
+    await selectedScan();
+    send.mockClear();
+    expect(await run({ command: 'call', tool, args, view: true })).toMatchObject({
+      ok: false,
+      actionStatus: 'not_started',
+      error: { code: 'INVALID_ARGUMENT' },
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  test.each([false, undefined])(
+    'only marks hidden input not_started with explicit proof: %j',
+    async (inputDispatched) => {
+      await selectedScan();
+      send.mockImplementation(async () =>
+        success({
+          success: false,
+          code: 'PAGE_HIDDEN',
+          error: 'PAGE_HIDDEN: fixture',
+          pageVisibility: { hidden: true },
+          inputDispatched,
+        }),
+      );
+      expect(
+        await run({
+          command: 'call',
+          tool: 'chrome_computer',
+          args: { action: 'scroll', coordinates: { x: 1, y: 2 } },
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: 'PAGE_HIDDEN' },
+        actionStatus: inputDispatched === false ? 'not_started' : 'unknown',
+      });
+    },
+  );
+});
+
 describe('named CLI browser workflows', () => {
   test('acquires display activity before dispatch and leaves metadata commands local', async () => {
     await run({ command: 'describe', tool: 'chrome_screenshot' });

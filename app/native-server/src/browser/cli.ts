@@ -239,6 +239,20 @@ export function materializeView(response: BrowserCommandResponse): BrowserComman
   }
 }
 
+export function materializeWorkflowView(response: BrowserCommandResponse): BrowserCommandResponse {
+  const result = response.result as Record<string, unknown> | undefined;
+  if (!response.ok || !result?.view) return response;
+  const image = materializeView({ ok: true, session: response.session, result: result.view });
+  if (!image.ok) {
+    return {
+      ...image,
+      actionStatus: 'completed',
+      completed: result.completed as number,
+    };
+  }
+  return { ...response, result: { ...result, view: image.result } };
+}
+
 export function registerBrowserCommands(program: Command): void {
   program
     .option('--session <name>', 'Named browser task session', 'default')
@@ -263,6 +277,7 @@ export function registerBrowserCommands(program: Command): void {
         controller.signal,
       );
       if (payload.command === 'view') response = materializeView(response);
+      else if (payload.view === true) response = materializeWorkflowView(response);
       process.stdout.write(`${JSON.stringify(response)}\n`);
       process.exitCode = browserExitCode(response);
     } finally {
@@ -273,12 +288,14 @@ export function registerBrowserCommands(program: Command): void {
   const actionOptions = (command: Command) =>
     command
       .option('--expect <json>', 'Postcondition JSON or @file/@-')
+      .option('--view', 'Return a viewport screenshot after the postcondition')
       .option('--no-scan', 'Do not return a new scan; old refs still expire');
   const act = (command: Command, actions: unknown[]) =>
     run(command, {
       command: 'act',
       actions,
       scan: command.opts().scan,
+      ...(command.opts().view ? { view: true } : {}),
       ...(command.opts().expect ? { expect: parseCliJson(command.opts().expect) } : {}),
     });
 
@@ -441,8 +458,16 @@ export function registerBrowserCommands(program: Command): void {
   program
     .command('call <tool> [json]')
     .description('Call an advanced browser tool with JSON or @file/@-; expires refs')
-    .action((tool, json, _options, command) =>
-      run(command, { command: 'call', tool, args: json === undefined ? {} : parseCliJson(json) }),
+    .option('--expect <json>', 'Postcondition JSON or @file/@- in the tool target tab')
+    .option('--view', 'Return a viewport screenshot after the postcondition')
+    .action((tool, json, options, command) =>
+      run(command, {
+        command: 'call',
+        tool,
+        args: json === undefined ? {} : parseCliJson(json),
+        ...(options.expect ? { expect: parseCliJson(options.expect) } : {}),
+        ...(options.view ? { view: true } : {}),
+      }),
     );
   program
     .command('session')

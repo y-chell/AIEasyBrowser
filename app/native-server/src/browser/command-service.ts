@@ -92,14 +92,35 @@ function decodeToolResult(result: BrowserToolResult, toolName: string): unknown 
                 (isRecord(payload) && payload.code === 'PAGE_HIDDEN')
               ? 'PAGE_HIDDEN'
               : 'BROWSER_ERROR';
-    const details =
+    let details: Record<string, unknown> | undefined =
       isRecord(payload) && payload.pageVisibility
         ? {
             pageVisibility: payload.pageVisibility,
             ...(payload.elementState ? { elementState: payload.elementState } : {}),
             ...(payload.guidance ? { guidance: payload.guidance } : {}),
+            ...(payload.inputDispatched === false ? { inputDispatched: false } : {}),
           }
         : undefined;
+    if (
+      isRecord(payload) &&
+      (toolName === 'chrome_cdp_command' || toolName === 'chrome_cdp_batch')
+    ) {
+      details = {
+        ...details,
+        ...(Array.isArray(payload.results)
+          ? {
+              results: payload.results,
+              executedCount: payload.executedCount,
+              stoppedAt: payload.stoppedAt,
+            }
+          : {
+              method: payload.method,
+              sentAt: payload.sentAt,
+              receivedAt: payload.receivedAt,
+              elapsedMs: payload.elapsedMs,
+            }),
+      };
+    }
     throw new BrowserCommandError(code, message, details);
   }
   const attachments = result.content.filter((item) => item.type !== 'text');
@@ -256,7 +277,7 @@ export class BrowserCommandService {
                   ? 'TARGET_CLOSED'
                   : 'BROWSER_ERROR';
       if (
-        [
+        ([
           'STALE_DOCUMENT',
           'STALE_REF',
           'NOT_INTERACTABLE',
@@ -265,7 +286,8 @@ export class BrowserCommandService {
           'NO_TARGET',
           'BRIDGE_UNAVAILABLE',
           'DISPLAY_WAKE_FAILED',
-        ].includes(code) &&
+        ].includes(code) ||
+          (cause instanceof BrowserCommandError && cause.details?.inputDispatched === false)) &&
         state.actionStatus === 'unknown'
       ) {
         state.actionStatus = state.completed > 0 ? 'partial' : 'not_started';
@@ -690,11 +712,17 @@ export class BrowserCommandService {
         }
         state.phase = 'scan';
         const page = command.scan ? await this.scan(session, signal) : undefined;
+        let view: unknown;
+        if (command.view) {
+          state.phase = 'view';
+          view = await this.captureView(session, signal);
+        }
         return {
           actionStatus: 'completed',
           completed: state.completed,
           ...(expectation === undefined ? {} : { expectation }),
           ...(page === undefined ? {} : { page }),
+          ...(view === undefined ? {} : { view }),
         };
       }
       case 'wait': {
@@ -747,6 +775,12 @@ export class BrowserCommandService {
       case 'call': {
         const tool = getBrowserToolDefinition(command.tool);
         const args = { ...command.args };
+        if ((command.expect || command.view) && isAnalysisTool(command.tool)) {
+          throw new BrowserCommandError(
+            'INVALID_ARGUMENT',
+            'Analysis tools do not support --expect or --view',
+          );
+        }
         if (isAnalysisTool(command.tool)) {
           // Analysis runs in this process; only scriptId input touches the browser.
           if (
@@ -775,6 +809,15 @@ export class BrowserCommandService {
           args.tabId = session.tabId;
         validateBrowserToolArguments(command.tool, args);
         if (
+          (command.expect || command.view) &&
+          (!Number.isInteger(args.tabId) || !('tabId' in (tool.inputSchema.properties || {})))
+        ) {
+          throw new BrowserCommandError(
+            'INVALID_ARGUMENT',
+            '--expect and --view require a tool with a target tabId',
+          );
+        }
+        if (
           command.tool === 'chrome_close_tabs' &&
           args.tabIds === undefined &&
           args.url === undefined
@@ -784,7 +827,30 @@ export class BrowserCommandService {
         state.actionStatus = 'unknown';
         const result = await this.invoke(session, command.tool, args, signal);
         state.actionStatus = 'completed';
-        return result;
+        if (!command.expect && !command.view) return result;
+        state.completed = 1;
+        let expectation: unknown;
+        if (command.expect) {
+          state.phase = 'expect';
+          expectation = await this.invoke(
+            session,
+            'chrome_assert',
+            { tabId: args.tabId, condition: command.expect, timeoutMs: waitBudget() },
+            signal,
+          );
+        }
+        let view: unknown;
+        if (command.view) {
+          state.phase = 'view';
+          view = await this.captureView(session, signal, args.tabId as number);
+        }
+        return {
+          result,
+          actionStatus: 'completed',
+          completed: 1,
+          ...(expectation === undefined ? {} : { expectation }),
+          ...(view === undefined ? {} : { view }),
+        };
       }
       case 'session':
         if (command.mode === 'forget') {
@@ -798,5 +864,24 @@ export class BrowserCommandService {
           snapshot: `${session.id}.${session.revision}`,
         };
     }
+  }
+
+  private captureView(session: BrowserSession, signal: AbortSignal, tabId = this.target(session)) {
+    return this.invoke(
+      session,
+      'chrome_screenshot',
+      {
+        tabId,
+        background: true,
+        storeBase64: true,
+        savePng: false,
+        fullPage: false,
+        imageFormat: 'image/jpeg',
+        quality: 0.9,
+        maxOutputWidth: 1600,
+        maxOutputHeight: 1600,
+      },
+      signal,
+    );
   }
 }

@@ -136,6 +136,20 @@ describe('document-targeted Chrome APIs', () => {
 describe('trusted click and keyboard input', () => {
   beforeEach(() => vi.mocked(cdpSessionManager.sendCommand).mockClear());
 
+  test('refuses trusted input into a hidden document before resolving or sending a click', async () => {
+    vi.mocked(chrome.scripting.executeScript).mockResolvedValue([
+      {
+        result: { visibilityState: 'hidden', hidden: true, hasFocus: true },
+      },
+    ] as any);
+    expect(await clickTool.execute({ tabId: 7, ref: 'ref_1', trusted: true })).toMatchObject({
+      isError: true,
+      structuredContent: { inputDispatched: false, code: 'PAGE_HIDDEN' },
+    });
+    expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+    expect(cdpSessionManager.sendCommand).not.toHaveBeenCalled();
+  });
+
   test('resolves the ref in the bound document, then clicks over CDP instead of in the page', async () => {
     vi.mocked(chrome.tabs.sendMessage).mockResolvedValue({
       success: true,

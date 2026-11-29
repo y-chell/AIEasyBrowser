@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Command } from 'commander';
-import { materializeView, registerBrowserCommands } from './cli';
+import { materializeView, materializeWorkflowView, registerBrowserCommands } from './cli';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -31,6 +31,41 @@ const success = () => ({
 });
 
 describe('page view image handoff', () => {
+  test('materializes an action screenshot without losing the action and expectation result', () => {
+    const output = materializeWorkflowView({
+      ok: true,
+      result: {
+        completed: 1,
+        actionStatus: 'completed',
+        expectation: { passed: true },
+        view: success().result,
+      },
+    });
+    const result = output.result as any;
+    directories.push(path.dirname(result.view.imagePath));
+    expect(result).toMatchObject({
+      completed: 1,
+      actionStatus: 'completed',
+      expectation: { passed: true },
+    });
+    expect(result.view).not.toHaveProperty('base64Data');
+  });
+  test('does not report a completed mutation as not started on image write failure', () => {
+    const output = materializeWorkflowView({
+      ok: true,
+      result: {
+        completed: 2,
+        actionStatus: 'completed',
+        view: { mimeType: 'image/png' },
+      },
+    });
+    expect(output).toMatchObject({
+      ok: false,
+      phase: 'view',
+      completed: 2,
+      actionStatus: 'completed',
+    });
+  });
   test('writes exact pixels into unique temporary files without dumping base64 to stdout metadata', () => {
     const paths = [1, 2].map(() => {
       const output = materializeView(success());

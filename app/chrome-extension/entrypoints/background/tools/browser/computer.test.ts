@@ -20,6 +20,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('chrome', {
     tabs: { get: vi.fn(async (id) => ({ id, windowId: 1, url: 'https://fixture.test/' })) },
+    scripting: {
+      executeScript: vi.fn(async () => [
+        { result: { hidden: false, hasFocus: true, visibilityState: 'visible' } },
+      ]),
+    },
   });
   vi.mocked(clickTool.execute).mockResolvedValue({ content: [], isError: false });
   vi.mocked(cdpSessionManager.attach).mockResolvedValue(undefined);
@@ -33,6 +38,25 @@ afterEach(() => {
 });
 
 describe('computer coordinate input', () => {
+  test.each([
+    'left_click',
+    'double_click',
+    'triple_click',
+    'hover',
+    'scroll',
+    'left_click_drag',
+  ] as const)('rejects hidden %s before attaching or dispatching', async (action) => {
+    vi.mocked(chrome.scripting.executeScript).mockResolvedValue([
+      { result: { hidden: true, hasFocus: true, visibilityState: 'hidden' } },
+    ] as any);
+    const result = await computerTool.execute({ tabId: 7, action, coordinates: { x: 10, y: 20 } });
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { inputDispatched: false, code: 'PAGE_HIDDEN' },
+    });
+    expect(cdpSessionManager.attach).not.toHaveBeenCalled();
+    expect(cdpSessionManager.sendCommand).not.toHaveBeenCalled();
+  });
   test.each(['left_click', 'right_click'] as const)(
     'uses one trusted CDP sequence for %s, never a synthetic DOM attempt',
     async (action) => {

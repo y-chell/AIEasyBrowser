@@ -205,6 +205,7 @@ abstract class CdpBaseTool extends BaseBrowserToolExecutor {
     sessionId?: string,
   ) {
     const startedAt = performance.now();
+    const sentAt = Date.now();
     try {
       const rawResult = await withTimeout(
         cdpSessionManager.sendCommand(tabId, method, params || {}, sessionId),
@@ -213,6 +214,8 @@ abstract class CdpBaseTool extends BaseBrowserToolExecutor {
       return {
         success: true,
         method,
+        sentAt,
+        receivedAt: Date.now(),
         elapsedMs: Math.round(performance.now() - startedAt),
         ...serializeResult(rawResult, options),
       };
@@ -220,6 +223,8 @@ abstract class CdpBaseTool extends BaseBrowserToolExecutor {
       return {
         success: false,
         method,
+        sentAt,
+        receivedAt: Date.now(),
         elapsedMs: Math.round(performance.now() - startedAt),
         error: serializeError(error),
       };

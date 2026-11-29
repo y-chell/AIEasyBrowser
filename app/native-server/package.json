@@ -24,6 +24,7 @@
     "test:cli-cdp-storage": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-cdp-storage.cjs",
     "test:cli-cdp-profile": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-cdp-profile.cjs",
     "test:cli-analysis": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-analysis.cjs",
+    "test:cli-input": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-input.cjs",
     "lint": "eslint 'src/**/*.{js,ts}'",
     "lint:fix": "eslint 'src/**/*.{js,ts}' --fix",
     "format": "prettier --write 'src/**/*.{js,ts,json}'",

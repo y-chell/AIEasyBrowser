@@ -107,6 +107,7 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
       actions: z.array(browserActionSchema).min(1).max(20),
       expect: browserConditionSchema.optional(),
       scan: z.boolean().default(true),
+      view: z.boolean().default(false),
     })
     .strict(),
   z
@@ -134,6 +135,8 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
       ...common,
       tool: z.string().min(1),
       args: z.record(z.string(), z.unknown()).default({}),
+      expect: browserConditionSchema.optional(),
+      view: z.boolean().default(false),
     })
     .strict(),
   z

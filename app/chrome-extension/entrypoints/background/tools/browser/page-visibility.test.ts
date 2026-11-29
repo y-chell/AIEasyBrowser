@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { focusTabAndVerify, readPageVisibility } from '@/utils/page-visibility';
+import { focusTabAndVerify, hiddenInputFailure, readPageVisibility } from '@/utils/page-visibility';
 
 beforeEach(() => {
   vi.stubGlobal('document', { visibilityState: 'visible', hidden: false, hasFocus: () => true });
   vi.stubGlobal('chrome', {
-    windows: { get: vi.fn(async () => ({ state: 'normal' })), update: vi.fn(async () => ({})) },
-    tabs: { update: vi.fn(async () => ({})) },
+    windows: {
+      get: vi.fn(async () => ({ state: 'normal', focused: true })),
+      update: vi.fn(async () => ({})),
+    },
+    tabs: {
+      get: vi.fn(async () => ({ active: true, windowId: 3 })),
+      update: vi.fn(async () => ({})),
+    },
     scripting: { executeScript: vi.fn(async ({ func }) => [{ result: func() }]) },
   });
 });
@@ -34,6 +40,10 @@ describe('verified document focus', () => {
       focusRequested: true,
       renderingReady: false,
       code: 'PAGE_HIDDEN',
+      reason: 'presentation_unavailable',
+      windowState: 'normal',
+      windowFocused: true,
+      tabActive: true,
       pageVisibility: { visibilityState: 'hidden', hidden: true, hasFocus: true },
       guidance: expect.stringContaining('Restore/show the actual Chrome window'),
     });
@@ -63,6 +73,43 @@ describe('verified document focus', () => {
     expect(await focusTabAndVerify(tab, { settleTimeoutMs: 0 })).toMatchObject({
       renderingReady: false,
       code: 'FOCUS_NOT_CONFIRMED',
+      reason: 'document_unfocused',
     });
+  });
+  test.each([
+    ['minimized', true, true, 'window_minimized'],
+    ['normal', true, false, 'tab_inactive'],
+    ['normal', false, true, 'window_unfocused'],
+  ] as const)(
+    'reports observed %s/%s/%s without guessing OS state',
+    async (state, focused, active, reason) => {
+      vi.stubGlobal('document', { visibilityState: 'hidden', hidden: true, hasFocus: () => false });
+      vi.mocked(chrome.windows.get).mockResolvedValue({ state, focused } as chrome.windows.Window);
+      vi.mocked(chrome.tabs.get).mockResolvedValue({ active, windowId: 3 } as chrome.tabs.Tab);
+      expect(await focusTabAndVerify(tab, { settleTimeoutMs: 0 })).toMatchObject({
+        reason,
+        renderingReady: false,
+      });
+    },
+  );
+  test('keeps a failed window probe explicit', async () => {
+    vi.mocked(chrome.tabs.get).mockRejectedValue(new Error('tab closed'));
+    expect(await focusTabAndVerify(tab, { settleTimeoutMs: 0 })).toMatchObject({
+      reason: 'state_unavailable',
+      windowStateError: 'tab closed',
+    });
+  });
+  test('blocks known-hidden mouse input without changing focus', async () => {
+    vi.stubGlobal('document', { visibilityState: 'hidden', hidden: true, hasFocus: () => true });
+    expect(await hiddenInputFailure(7)).toMatchObject({
+      isError: true,
+      structuredContent: { code: 'PAGE_HIDDEN', inputDispatched: false },
+    });
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+  });
+  test('does not classify an unreadable or visible page as hidden', async () => {
+    expect(await hiddenInputFailure(7)).toBeUndefined();
+    vi.mocked(chrome.scripting.executeScript).mockRejectedValue(new Error('page unavailable'));
+    expect(await hiddenInputFailure(7)).toBeUndefined();
   });
 });

@@ -39,6 +39,26 @@ function errorText(result: any): string {
 const session = (args: Record<string, unknown>, context: any = A) =>
   cdpSessionTool.execute({ tabId: 7, ...args } as any, context);
 
+test.each([false, true])(
+  'timestamps both successful and failed CDP replies: failure=%s',
+  async (fails) => {
+    if (fails)
+      vi.mocked(cdpSessionManager.sendCommand).mockRejectedValueOnce(new Error('fixture error'));
+    const start = Date.now();
+    const result = body(
+      await cdpCommandTool.execute({
+        tabId: 7,
+        method: 'Input.dispatchMouseEvent',
+        params: { type: 'mouseMoved', x: 1, y: 2 },
+      }),
+    );
+    expect(result.success).toBe(!fails);
+    expect(result.sentAt).toBeGreaterThanOrEqual(start);
+    expect(result.receivedAt).toBeGreaterThanOrEqual(result.sentAt);
+    expect(result.elapsedMs).toBeGreaterThanOrEqual(0);
+  },
+);
+
 beforeEach(() => {
   vi.clearAllMocks();
   clearCdpSessionsForTest();

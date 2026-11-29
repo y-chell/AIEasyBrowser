@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>AIEasyBrowser input fixture</title>
+  <style>
+    body {
+      margin: 0;
+      height: 1800px;
+    }
+    button,
+    canvas,
+    iframe {
+      position: absolute;
+      border: 0;
+    }
+    button {
+      left: 20px;
+      top: 20px;
+      width: 140px;
+      height: 50px;
+    }
+    canvas {
+      left: 20px;
+      top: 100px;
+      background: lightblue;
+    }
+    iframe {
+      left: 220px;
+      top: 100px;
+      width: 500px;
+      height: 400px;
+    }
+  </style>
+  <button id="button">Count</button>
+  <canvas id="canvas" width="160" height="100"></canvas>
+  <script>
+    const depth = Number(new URLSearchParams(location.search).get('depth') || 0);
+    window.inputEvents = [];
+    function record(event) {
+      inputEvents.push(event);
+      if (parent !== window) parent.postMessage({ fixtureInput: event }, '*');
+    }
+    addEventListener('message', (event) => {
+      if (
+        event.source === document.querySelector('iframe')?.contentWindow &&
+        event.data.fixtureInput
+      ) {
+        record(event.data.fixtureInput);
+      }
+    });
+    for (const type of ['mousemove', 'mousedown', 'mouseup', 'click', 'wheel']) {
+      document.addEventListener(
+        type,
+        (event) => {
+          record({
+            type,
+            at: Date.now(),
+            target: event.target.id,
+            trusted: event.isTrusted,
+            depth,
+          });
+        },
+        { passive: true },
+      );
+    }
+    if (depth < 2) {
+      const frame = document.createElement('iframe');
+      frame.id = 'child';
+      const url = new URL(location.href);
+      url.hostname = depth === 0 ? 'localhost' : '127.0.0.1';
+      url.searchParams.set('depth', String(depth + 1));
+      frame.src = url.href;
+      document.body.append(frame);
+    }
+  </script>
+</html>

@@ -32,6 +32,7 @@ vi.mock('@/utils/image-utils', () => ({
 }));
 import { screenshotTool } from './screenshot';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
+import { compressImage } from '@/utils/image-utils';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -47,12 +48,30 @@ beforeEach(() => {
     },
     downloads: { download: vi.fn() },
   });
-  vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (_tab, method) => {
+  vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (_tab, method, params) => {
     if (method === 'Page.getLayoutMetrics')
       return {
         cssLayoutViewport: { clientWidth: 800, clientHeight: 600 },
         cssVisualViewport: { pageX: 0, pageY: 200 },
         cssContentSize: { width: 800, height: 6000 },
+      };
+    if (
+      method === 'Runtime.evaluate' &&
+      (params as any).expression.startsWith('({devicePixelRatio')
+    )
+      return {
+        result: {
+          value: {
+            devicePixelRatio: 1.25,
+            scrollX: 0,
+            scrollY: 200,
+            width: 800,
+            height: 600,
+            url: 'https://fixture.test/post',
+            timeOrigin: 1000,
+            measuredAt: Date.now(),
+          },
+        },
       };
     if (method === 'Runtime.evaluate')
       return { result: { value: { x: 100, y: 1200, width: 500, height: 900 } } };
@@ -98,6 +117,76 @@ function hiddenPage() {
 }
 
 describe('targeted browser pixel capture', () => {
+  test('includes the scrollbar strip in an unclipped viewport transform', async () => {
+    const original = vi.mocked(cdpSessionManager.sendCommand).getMockImplementation()!;
+    vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (tab, method, params) =>
+      method === 'Page.getLayoutMetrics'
+        ? {
+            cssLayoutViewport: { clientWidth: 785, clientHeight: 600 },
+            cssContentSize: { width: 785, height: 6000 },
+          }
+        : original(tab, method, params),
+    );
+    const result = await capture();
+    const payload = JSON.parse((result.content[0] as any).text);
+    expect(payload.geometry.clip.width).toBe(800);
+    expect(payload.geometry.imageToViewport.scaleX).toBe(1);
+  });
+  test.each([
+    [
+      {},
+      { x: 0, y: 200, width: 800, height: 600 },
+      { scaleX: 2, scaleY: 2, offsetX: 0, offsetY: 0 },
+    ],
+    [
+      { selector: '#illustration' },
+      { x: 100, y: 1200, width: 500, height: 900 },
+      { scaleX: 1.25, scaleY: 3, offsetX: 100, offsetY: 1000 },
+    ],
+    [
+      { fullPage: true },
+      { x: 0, y: 0, width: 800, height: 6000 },
+      { scaleX: 2, scaleY: 20, offsetX: 0, offsetY: -200 },
+    ],
+  ])(
+    'maps resized pixels to capture-time CSS coordinates for %j',
+    async (params, clip, transform) => {
+      vi.mocked(compressImage).mockResolvedValueOnce({
+        dataUrl: 'data:image/png;base64,cGl4ZWxz',
+        mimeType: 'image/png',
+        width: 400,
+        height: 300,
+        originalWidth: 1000,
+        originalHeight: 750,
+      } as any);
+      const result = await capture(params);
+      const payload = JSON.parse((result.content[0] as any).text);
+      expect(payload.geometry).toMatchObject({
+        devicePixelRatio: 1.25,
+        cssViewport: { width: 800, height: 600 },
+        scroll: { x: 0, y: 200 },
+        document: { url: 'https://fixture.test/post', timeOrigin: 1000 },
+        clip,
+        imageToViewport: transform,
+        coordinateSpace: 'top-level-viewport-css',
+      });
+      expect(payload.geometry.captureFinishedAt).toBeGreaterThanOrEqual(
+        payload.geometry.captureStartedAt,
+      );
+    },
+  );
+  test('rejects missing DPR instead of fabricating a scale', async () => {
+    const original = vi.mocked(cdpSessionManager.sendCommand).getMockImplementation()!;
+    vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (tab, method, params) =>
+      method === 'Runtime.evaluate' ? { result: { value: {} } } : original(tab, method, params),
+    );
+    expect((await capture()).isError).toBe(true);
+    expect(
+      vi
+        .mocked(cdpSessionManager.sendCommand)
+        .mock.calls.some(([, method]) => method === 'Page.captureScreenshot'),
+    ).toBe(false);
+  });
   test('captures the selected background tab without downloads or an active-tab screenshot', async () => {
     const result = await capture();
     expect(result.isError).toBe(false);
@@ -309,7 +398,7 @@ describe('targeted browser pixel capture', () => {
     const result = await capture({ selector: '#illustration' }, controller.signal);
     expect(result.isError).toBe(false);
     expect(sessionReleased).toHaveBeenCalledExactlyOnceWith(7, 'screenshot');
-    expect(removeListener).toHaveBeenCalledTimes(3);
+    expect(removeListener).toHaveBeenCalledTimes(4);
     expect(vi.getTimerCount()).toBe(0);
     expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
     controller.abort();

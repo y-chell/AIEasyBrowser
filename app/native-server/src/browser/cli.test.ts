@@ -47,6 +47,28 @@ async function parse(argv: string[]) {
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
+  test('does not interpret an arbitrary raw tool view property as a workflow screenshot', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, result: { view: 'page-data' } })),
+    );
+    await parse(['call', 'chrome_javascript', '{"code":"return {view: \\"page-data\\"}"}']);
+    expect(JSON.parse(stdout.mock.calls[0][0] as string)).toEqual({
+      ok: true,
+      result: { view: 'page-data' },
+    });
+  });
+  test.each([
+    ['call', 'chrome_computer', '{"action":"left_click","coordinates":{"x":1,"y":2}}'],
+    ['act', '[{"op":"click","ref":"r1"}]'],
+  ])('parses --expect and --view for %s', async (...args) => {
+    const expectCondition = { kind: 'title', value: 'done' };
+    expect(
+      await parse([...args, '--expect', JSON.stringify(expectCondition), '--view']),
+    ).toMatchObject({
+      view: true,
+      expect: expectCondition,
+    });
+  });
   test('prints one JSON INVALID_ARGUMENT response and exits 2 for rejected advanced input', async () => {
     const send = jest.fn<NativeMessagingHost['sendRequestToExtensionAndWait']>();
     const service = new BrowserCommandService(

@@ -5,6 +5,7 @@ import { TOOL_NAMES } from 'aieasybrowser-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
 import { dispatchMouseClick, modifierMask, withTrustedInput } from './cdp-input';
+import { hiddenInputFailure } from '@/utils/page-visibility';
 
 interface Coordinates {
   x: number;
@@ -128,6 +129,8 @@ class ClickTool extends BaseBrowserToolExecutor {
             'TRUSTED_FRAME_UNSUPPORTED: trusted click only targets the top frame; use chrome_computer coordinates for iframes',
           );
         }
+        const hidden = await hiddenInputFailure(tab.id);
+        if (hidden) return hidden;
       }
       await this.injectContentScript(
         tab.id,

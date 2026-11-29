@@ -12,6 +12,7 @@ import { screenshotContextManager } from '@/utils/screenshot-context';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import type { BrowserToolExecutionContext } from '../browser-session-context';
 import { dispatchKeyChord, parseKeyChord, type MouseButton } from './cdp-input';
+import { hiddenInputFailure } from '@/utils/page-visibility';
 
 interface Coordinates {
   x: number;
@@ -167,6 +168,15 @@ class ComputerTool extends BaseBrowserToolExecutor {
       const tab = explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
       if (!tab.id)
         return createErrorResponse(ERROR_MESSAGES.TAB_NOT_FOUND + ': Active tab has no ID');
+
+      const coordinateClick =
+        ['left_click', 'right_click', 'double_click', 'triple_click'].includes(params.action) &&
+        !params.ref &&
+        !params.selector;
+      if (coordinateClick || ['hover', 'scroll', 'left_click_drag'].includes(params.action)) {
+        const hidden = await hiddenInputFailure(tab.id);
+        if (hidden) return hidden;
+      }
 
       // Execute the requested browser action.
       const result = await this.executeAction(params, tab, executionContext);
