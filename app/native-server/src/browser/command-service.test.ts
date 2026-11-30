@@ -560,6 +560,24 @@ describe('named CLI browser workflows', () => {
     },
   );
 
+  test('only exposes bounded source selectors for identified status messages', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    Object.assign(fixture.frames[0], {
+      textBlocks: [
+        { tag: 'p', kind: 'status', text: 'Unsigned', selector: '#account-status' },
+        { tag: 'p', kind: 'status', text: 'Pending', selector: 'x'.repeat(301) },
+        { tag: 'h2', text: 'Other', selector: '#heading' },
+      ],
+    });
+    send.mockResolvedValueOnce(success(fixture));
+    expect(((await run({ command: 'scan' })).result as any).text).toEqual([
+      { frameId: 0, tag: 'p', kind: 'status', text: 'Unsigned', selector: '#account-status' },
+      { frameId: 0, tag: 'p', kind: 'status', text: 'Pending' },
+      { frameId: 0, tag: 'h2', text: 'Other' },
+    ]);
+  });
+
   test('forwards the item context of a repeated scan action', async () => {
     await run({ command: 'use', tabId: 7 });
     const fixture = scanFixture();

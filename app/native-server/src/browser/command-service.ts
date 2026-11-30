@@ -524,6 +524,14 @@ export class BrowserCommandService {
           frameId: frame.frameId,
           tag: block.tag,
           text: String(block.text || '').slice(0, 300),
+          ...(block.kind === 'status'
+            ? {
+                kind: 'status',
+                ...(typeof block.selector === 'string' && block.selector.length <= 300
+                  ? { selector: block.selector }
+                  : {}),
+              }
+            : {}),
         });
       }
       truncated ||= Object.values(frame.truncated || {}).some((value) => value === true);

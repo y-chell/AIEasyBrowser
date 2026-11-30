@@ -659,6 +659,9 @@
     '[class*="overlay" i]',
     '[class*="drawer" i]',
   ].join(',');
+  const LIVE_STATUS_SELECTOR =
+    '[role="status"],[role="alert"],[aria-live="polite"],[aria-live="assertive"]';
+  const STATUS_SELECTOR = `${LIVE_STATUS_SELECTOR},p[id*="status" i],span[id*="status" i]`;
   const COMPACT_TEXT_SELECTOR = [
     'h1',
     'h2',
@@ -901,9 +904,29 @@
   }
 
   function collectCompactTextBlocks(limit) {
-    const result = collectCssMatches(COMPACT_TEXT_SELECTOR, document, {
+    const statuses = new WeakMap();
+    const rank = createCompactDiscovery().rank;
+    const result = collectCssMatches(`${STATUS_SELECTOR},${COMPACT_TEXT_SELECTOR}`, document, {
       includeHidden: false,
       limit: Math.max(limit * 3, limit),
+      rank(el) {
+        if (!el.matches(STATUS_SELECTOR)) return 1;
+        if (!el.matches(LIVE_STATUS_SELECTOR) && !/(?:^|[-_])status(?:[-_]|$)/i.test(el.id))
+          return el.matches(COMPACT_TEXT_SELECTOR) ? 1 : null;
+        const position = rank(el);
+        if (
+          position === null ||
+          position === 3 ||
+          includesEditorText(el) ||
+          el.closest('input,textarea,select,[aria-live="off"]') ||
+          el.querySelector('input,textarea,select')
+        )
+          return null;
+        const message = normalizeText(el.innerText ?? el.textContent ?? '');
+        if (!message || message.length > 220) return el.matches(COMPACT_TEXT_SELECTOR) ? 1 : null;
+        statuses.set(el, message);
+        return 0;
+      },
     });
     if (result.error || !Array.isArray(result.elements)) {
       return { blocks: [], totalMatches: 0, truncated: false };
@@ -911,18 +934,21 @@
     const blocks = [];
     const seen = new Set();
     for (const el of result.elements) {
+      const status = statuses.get(el);
       if (
-        el.closest('nav, footer, aside, [role="navigation"], [aria-hidden="true"]') ||
+        (!status && el.closest('nav, footer, aside, [role="navigation"], [aria-hidden="true"]')) ||
         includesEditorText(el)
       )
         continue;
       const tag = el.tagName.toLowerCase();
-      const text = compactText(el.textContent || '', tag.startsWith('h') ? 140 : 220);
-      if (!text || seen.has(text)) continue;
-      if (!tag.startsWith('h') && text.length < 30) continue;
+      const text = compactText(status ?? el.textContent, tag.startsWith('h') ? 140 : 220);
+      // Identical notices on two rows have different sources; keep both selectors.
+      if (!text || (!status && seen.has(text))) continue;
+      if (!status && !tag.startsWith('h') && text.length < 30) continue;
       seen.add(text);
       blocks.push({
         tag,
+        ...(status ? { kind: 'status' } : {}),
         role: inferRole(el),
         text,
         selector: generateSelector(el),

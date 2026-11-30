@@ -224,6 +224,47 @@ function ids(result: any): string[] {
 }
 
 describe('compact scan discovery before truncation', () => {
+  test('keeps short personal and ARIA statuses ahead of headings, with distinct sources', () => {
+    const p = fixture();
+    for (let i = 0; i < 14; i++) p.document.body.append(p.element('h2', `heading-${i}`));
+    const own = p.element('p', 'account-status-text');
+    own.innerText = 'Not checked in';
+    const other = p.element('div', 'other-notice');
+    other.attrs.role = 'status';
+    other.innerText = 'Not checked in';
+    const legend = p.element('p', 'legend');
+    legend.innerText = 'Checked in';
+    p.document.body.append(legend, own, other);
+    const result = p.request({ action: 'scanCompact', maxTextBlocks: 2 });
+    expect(result.textBlocks).toMatchObject([
+      { kind: 'status', text: 'Not checked in', selector: '#account-status-text' },
+      { kind: 'status', text: 'Not checked in', selector: '#other-notice' },
+    ]);
+  });
+  test('does not promote hidden, offscreen, form-containing or unrelated short text as status', () => {
+    const p = fixture();
+    const hidden = p.element('div', 'hidden');
+    hidden.attrs['aria-hidden'] = 'true';
+    hidden.append(p.element('p', 'hidden-status'));
+    const field = p.element('div', 'field');
+    field.attrs['aria-live'] = 'polite';
+    field.append(p.element('textarea', 'secret'));
+    const editor = p.element('div', 'private');
+    editor.attrs.contenteditable = 'true';
+    editor.append(p.element('p', 'draft-status'));
+    const off = p.element('p', 'off-status', { top: 2000 });
+    p.document.body.append(
+      hidden,
+      field,
+      editor,
+      off,
+      p.element('span', 'statusboard'),
+      p.element('p', 'legend'),
+      p.element('h2', 'Heading'),
+    );
+    const result = p.request({ action: 'scanCompact', maxTextBlocks: 6 });
+    expect(result.textBlocks.map((b: any) => b.text)).toEqual(['Heading']);
+  });
   test('returns the hit-testable pointer action and its item before background controls', () => {
     const p = fixture();
     const panel = p.element('div', 'panel', { left: 0, top: 0, width: 600, height: 640 });
