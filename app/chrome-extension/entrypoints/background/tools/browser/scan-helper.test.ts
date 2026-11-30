@@ -23,6 +23,7 @@ function fixture() {
       overflowY: 'visible',
       position: 'static',
       zIndex: 'auto',
+      cursor: 'auto',
     };
     attrs: Record<string, string>;
     rect: Rect;
@@ -42,6 +43,9 @@ function fixture() {
     }
     get parentElement(): Element | null {
       return this.parentNode instanceof Element ? this.parentNode : null;
+    }
+    contains(other: Element | null): boolean {
+      return other === this || (!!other?.parentElement && this.contains(other.parentElement));
     }
     get attributes() {
       return Object.entries(this.attrs).map(([name, value]) => ({ name, value }));
@@ -146,6 +150,7 @@ function fixture() {
     }
   }
   class Document {
+    elementFromPoint = (_x: number, _y: number): Element | null => null;
     title = 'Compact fixture';
     readyState = 'complete';
     documentElement = new Element('html', 'html');
@@ -219,6 +224,66 @@ function ids(result: any): string[] {
 }
 
 describe('compact scan discovery before truncation', () => {
+  test('returns the hit-testable pointer action and its item before background controls', () => {
+    const p = fixture();
+    const panel = p.element('div', 'panel', { left: 0, top: 0, width: 600, height: 640 });
+    panel.attrs.class = 'sheet-drawer';
+    Object.assign(panel.style, { position: 'fixed', zIndex: '1000' });
+    const row = p.element('div', 'row');
+    row.attrs.class = 'file-item';
+    const title = p.element('h3', 'Our draft');
+    const edit = p.element('div', 'Edit');
+    const label = p.element('span', 'inherited');
+    const covered = p.element('div', 'covered');
+    const mirror = p.element('div', 'mirror');
+    mirror.attrs['aria-hidden'] = 'true';
+    const offscreen = p.element('div', 'offscreen', { left: -9000 });
+    for (const el of [edit, label, covered, mirror, offscreen]) el.style.cursor = 'pointer';
+    edit.append(label);
+    row.append(title, edit, covered, mirror, offscreen);
+    panel.append(row);
+    p.document.body.append(p.element('button', 'background'), panel);
+    p.document.elementFromPoint = () => label;
+    const result = p.scan();
+    expect(ids(result)).toEqual(['Edit', 'background']);
+    expect(result.elements[0]).toMatchObject({ kind: 'clickable', context: 'Our draft' });
+    expect(p.window.__claudeElementMap[result.elements[0].ref].deref()).toBe(edit);
+  });
+  test.each(['', 'true', 'plaintext-only'])(
+    'does not echo editable host contents in scan elements or text: %j',
+    (mode) => {
+      const p = fixture();
+      const host = p.element('div', 'editor');
+      host.attrs.contenteditable = mode;
+      host.attrs.role = 'textbox';
+      host.textContent = 'private draft';
+      const paragraph = p.element('p', 'paragraph');
+      paragraph.textContent = 'private draft paragraph with several more characters';
+      host.append(paragraph);
+      p.document.body.append(p.element('main', 'main').append(host));
+      const result = p.request({ action: 'scanCompact' });
+      expect(result.elements[0]).toMatchObject({
+        kind: 'contenteditable',
+        text: '',
+        attrs: { hasValue: true },
+      });
+      expect(JSON.stringify(result)).not.toContain('private draft');
+    },
+  );
+  test('does not echo an editor through a containing form, card text block or referenced label', () => {
+    const p = fixture();
+    const editor = p.element('div', 'editor');
+    editor.attrs.contenteditable = 'true';
+    const row = p.element('li', 'row').append(editor);
+    const form = p.element('form', 'form').append(row);
+    const button = p.element('button', 'show');
+    button.attrs['aria-labelledby'] = 'row';
+    for (const el of [editor, row, form])
+      el.textContent = 'private draft text that must not be included in this scan';
+    p.document.body.append(p.element('main', 'main').append(form, button));
+    expect(JSON.stringify(p.request({ action: 'scanCompact' }))).not.toContain('private draft');
+  });
+
   test.each([true, false])(
     'reports document visibility without hiding the scan: hidden=%s',
     (hidden) => {

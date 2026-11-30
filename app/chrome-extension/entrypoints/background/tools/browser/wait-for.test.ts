@@ -37,6 +37,64 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+describe('page readiness in one document sample', () => {
+  test.each(['new URL first', 'new content first'])(
+    'waits for both when seeing %s',
+    async (order) => {
+      let calls = 0;
+      vi.mocked(chrome.scripting.executeScript).mockImplementation((async (opts: any) => {
+        calls++;
+        const visible = order === 'new content first' || calls > 1;
+        vi.stubGlobal('location', {
+          href:
+            order === 'new URL first' || calls > 1
+              ? 'https://example.test/details'
+              : 'https://example.test/',
+        });
+        vi.stubGlobal('document', {
+          querySelectorAll: (sel: string) =>
+            sel === '#details'
+              ? [false, visible].map((v) => ({
+                  checkVisibility: () => v,
+                  getBoundingClientRect: () => ({ width: 100, height: 50 }),
+                }))
+              : [],
+        });
+        return [{ result: opts.func(...opts.args) }];
+      }) as any);
+      const result = await assertTool.execute({
+        tabId: 7,
+        frameId: 3,
+        pollIntervalMs: 50,
+        timeoutMs: 1000,
+        condition: { kind: 'page', url: '/details', selector: '#details' },
+      });
+      expect(result.structuredContent).toMatchObject({
+        passed: true,
+        kind: 'page',
+        observed: { urlMatched: true, elementVisible: true },
+      });
+      expect(calls).toBe(2);
+      expect(chrome.scripting.executeScript).toHaveBeenCalledWith(
+        expect.objectContaining({ target: { tabId: 7, frameIds: [3] } }),
+      );
+    },
+  );
+  test('does not accept a ready URL alone or invalid input', async () => {
+    const condition = { kind: 'page' as const, url: '/details', selector: '#absent' };
+    vi.mocked(chrome.scripting.executeScript).mockImplementation(async () => [
+      { frameId: 0, documentId: 'd', result: { urlMatched: true, elementVisible: false } },
+    ]);
+    const result = await assertTool.execute({ tabId: 7, timeoutMs: 10, condition });
+    expect(result.isError).toBe(true);
+    expect(result.content[0]).toMatchObject({
+      text: expect.stringContaining('"elementVisible":false'),
+    });
+    const empty = await assertTool.execute({ tabId: 7, condition: { ...condition, url: ' ' } });
+    expect(empty.content[0]).toMatchObject({ text: expect.stringContaining('non-empty') });
+  });
+});
+
 describe('JavaScript condition execution', () => {
   test.each([
     'document.readyState === "complete"',

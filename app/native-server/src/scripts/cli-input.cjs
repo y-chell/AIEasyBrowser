@@ -8,6 +8,7 @@ const os = require('node:os');
 const {
   runCli,
   assertOk,
+  findRef,
   jsValue,
   createFixtureServer,
   cleanupTargets,
@@ -55,6 +56,33 @@ async function runInput() {
         }),
         '--no-scan',
       ]);
+      const fields = ok(name, ['scan', '--frame', '0']).elements;
+      const body = 'First line\n\n<em>Second line</em>';
+      const edited = ok(name, [
+        'act',
+        JSON.stringify([
+          { op: 'fill', ref: findRef(fields, 'draft-title'), value: 'Sample' },
+          { op: 'fill', ref: findRef(fields, 'draft-body'), value: body },
+        ]),
+        '--expect',
+        JSON.stringify({
+          kind: 'javascript',
+          predicate: `window.savedLines?.join('\\n') === ${JSON.stringify(body)} && !document.querySelector('#draft-body em') && document.querySelector('#draft-title').value === 'Sample'`,
+        }),
+        '--timeout',
+        '5000',
+      ]);
+      assert.equal(edited.completed, 2);
+      const locked = runCli(name, [
+        'fill',
+        findRef(edited.page.elements, 'locked-body'),
+        'replace',
+      ]).response;
+      assert.equal(locked.error?.code, 'NOT_INTERACTABLE');
+      assert.equal(
+        evaluate('return document.querySelector("#locked-body").textContent'),
+        'Read only',
+      );
       const states = process.argv.includes('--verify-only')
         ? ['minimized', 'focus-emulated-diagnostic']
         : ['foreground', 'minimized', 'focus-emulated-diagnostic'];
@@ -138,7 +166,8 @@ async function runInput() {
                 receivedAt: r.receivedAt,
               })),
               page: evaluate(
-                'return {hidden:document.hidden,hasFocus:document.hasFocus(),events:inputEvents.slice(-4)}',
+                // Later mouse moves (including iframe messages) must not evict this batch's click.
+                `return {hidden:document.hidden,hasFocus:document.hasFocus(),events:inputEvents.filter(e=>e.at>=${before} && e.type!=="mousemove").slice(-12)}`,
               ),
             };
             rows.push(row);

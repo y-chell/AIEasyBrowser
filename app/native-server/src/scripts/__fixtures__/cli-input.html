@@ -30,11 +30,29 @@
       width: 500px;
       height: 400px;
     }
+    #draft {
+      position: absolute;
+      left: 230px;
+      top: 4px;
+      width: 270px;
+    }
   </style>
   <button id="button">Count</button>
   <canvas id="canvas" width="160" height="100"></canvas>
+  <section id="draft" hidden>
+    <input id="draft-title" aria-label="Title" />
+    <div id="draft-body" contenteditable="true">Old draft</div>
+    <div id="locked-body" contenteditable="true" aria-readonly="true">Read only</div>
+  </section>
   <script>
     const depth = Number(new URLSearchParams(location.search).get('depth') || 0);
+    if (depth === 0) {
+      document.querySelector('#draft').hidden = false;
+      document.querySelector('#draft-body').addEventListener('input', (event) => {
+        // Chromium represents a blank paragraph as <div><br></div>; innerText adds a layout newline.
+        window.savedLines = Array.from(event.currentTarget.childNodes, (node) => node.textContent);
+      });
+    }
     window.inputEvents = [];
     function record(event) {
       inputEvents.push(event);

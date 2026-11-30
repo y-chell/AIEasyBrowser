@@ -265,8 +265,6 @@ class FillTool extends BaseBrowserToolExecutor {
     const documentId = executionContext?.documentId;
     const { selector, selectorType = 'css', ref, value, frameId } = args;
 
-    console.log(`Starting fill operation with options:`, args);
-
     if (!selector && !ref) {
       return createErrorResponse(ERROR_MESSAGES.INVALID_PARAMETERS + ': Provide ref or selector');
     }

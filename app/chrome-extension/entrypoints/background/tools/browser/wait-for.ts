@@ -18,6 +18,7 @@ type StringMatchMode = 'contains' | 'equals' | 'regex' | 'changed';
 type ElementWaitState = 'exists' | 'visible' | 'hidden' | 'clickable';
 
 type WaitCondition =
+  | { kind: 'page'; url: string; selector: string }
   | {
       kind: 'element';
       selector?: string;
@@ -592,6 +593,45 @@ return !!value;
     const condition = args.condition;
 
     switch (condition.kind) {
+      case 'page': {
+        if (!condition.url?.trim() || !condition.selector?.trim())
+          throw new Error('page requires a non-empty url substring and CSS selector');
+        const result = await this.pollUntil(
+          this.getTimeoutMs(args),
+          this.getPollIntervalMs(args),
+          async () => {
+            // Read both in the same document and poll; a new URL can precede the new view.
+            const [sample] = await chrome.scripting.executeScript({
+              target: { tabId: tab.id!, frameIds: [args.frameId ?? 0] },
+              func: (url: string, selector: string) => {
+                try {
+                  const elementVisible = Array.from(document.querySelectorAll(selector)).some(
+                    (el) => {
+                      const rect = el.getBoundingClientRect();
+                      return (
+                        rect.width > 0 &&
+                        rect.height > 0 &&
+                        el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+                      );
+                    },
+                  );
+                  return { urlMatched: location.href.includes(url), elementVisible };
+                } catch (e) {
+                  return { error: String(e) };
+                }
+              },
+              args: [condition.url, condition.selector],
+            });
+            const observed = sample?.result;
+            if (observed?.error) throw new Error(observed.error);
+            return { matched: !!(observed?.urlMatched && observed.elementVisible), observed };
+          },
+          (last) => `wait_for timed out for page, last observed: ${JSON.stringify(last)}`,
+          executionContext,
+          'destination page',
+        );
+        return { kind: 'page', ...result };
+      }
       case 'element':
         return await this.waitForElement(args, tab, executionContext);
       case 'text': {

@@ -715,7 +715,7 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
         condition: {
           type: 'object',
           description:
-            'Condition descriptor. Supported kinds: element, text, url, title, javascript, network, networkIdle, download, sleep.',
+            'Condition descriptor. For SPA navigation use page: a URL substring and a visible, destination-specific CSS selector must match together.',
           properties: {
             kind: {
               type: 'string',
@@ -723,6 +723,7 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
                 'element',
                 'text',
                 'url',
+                'page',
                 'title',
                 'javascript',
                 'network',
@@ -731,7 +732,15 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
                 'sleep',
               ],
             },
-            selector: { type: 'string', description: 'For kind="element": CSS/XPath selector.' },
+            url: {
+              type: 'string',
+              description: 'For kind="page": required URL substring in the target document.',
+            },
+            selector: {
+              type: 'string',
+              description:
+                'For kind="element": CSS/XPath selector; for kind="page": required visible CSS selector.',
+            },
             ref: {
               type: 'string',
               description:
@@ -841,12 +850,18 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
                 'element',
                 'text',
                 'url',
+                'page',
                 'title',
                 'javascript',
                 'network',
                 'networkIdle',
                 'download',
               ],
+            },
+            url: {
+              type: 'string',
+              description:
+                'For kind="page": required URL substring, paired with a visible CSS selector.',
             },
             selector: { type: 'string' },
             ref: { type: 'string' },
@@ -2455,7 +2470,7 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
   {
     name: TOOL_NAMES.BROWSER.FILL,
     description:
-      'Fill or select a form element on a web page. Supports input, textarea, select, checkbox, and radio elements. Use CSS selector, XPath, or element ref to target the element. For autofill/password-protected fields that only accept input after foreground focus, click/focus first and use chrome_keyboard or CDP Input.insertText if synthetic fill is ignored.',
+      'Fill a form control or replace all text in a contenteditable host, including multiple paragraphs. Supports input, textarea, select, checkbox, and radio. Use a CSS selector, XPath or ref. For autofill/password-protected fields that require foreground input, focus first and use chrome_keyboard if synthetic fill is ignored.',
     inputSchema: {
       type: 'object',
       properties: {

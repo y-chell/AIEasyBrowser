@@ -97,8 +97,14 @@ function rotationSlot(filePath: string, index: number): string {
   return `${filePath}.${index}`;
 }
 
+const lockSleeper = new Int32Array(new SharedArrayBuffer(4));
+
 /** All cooperating writers and doctor probes must hold this cross-process lock. */
-function withLogLock(filePath: string, action: () => Error | undefined): Error | undefined {
+function withLogLock(
+  filePath: string,
+  action: () => Error | undefined,
+  waitMs = 0,
+): Error | undefined {
   const lockPath = filePath + '.lock';
   let descriptor: number | undefined;
   let failure: Error | undefined;
@@ -108,16 +114,21 @@ function withLogLock(filePath: string, action: () => Error | undefined): Error |
   };
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    try {
-      descriptor = fs.openSync(lockPath, 'wx', 0o600);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-        // Never steal by age: a paused writer may still own the live files.
-        throw new Error(
-          `log lock busy: ${lockPath}; retry after the owner finishes; if abandoned, verify the owner has exited before removing the lock`,
-        );
+    const deadline = performance.now() + waitMs;
+    for (let delay = 2; ; delay = Math.min(16, delay * 2)) {
+      try {
+        descriptor = fs.openSync(lockPath, 'wx', 0o600);
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const remaining = deadline - performance.now();
+        // Wait for ordinary short writes without ever stealing a paused owner's lock.
+        if (remaining <= 0)
+          throw new Error(
+            `log lock busy: ${lockPath}; retry after the owner finishes; if abandoned, verify the owner has exited before removing the lock`,
+          );
+        Atomics.wait(lockSleeper, 0, 0, Math.min(delay, remaining));
       }
-      throw error;
     }
     fs.writeFileSync(
       descriptor,
@@ -384,12 +395,16 @@ export function log(level: LogLevel, fields: LogFields): Error | undefined {
     }
     // Rotate when this record would not fit in the remaining space, not only when
     // the file is already at the cap.
-    const writeError = withLogLock(target, () => {
-      const rotationError = rotateIfNeeded(target, MAX_LOG_BYTES - lineBytes);
-      if (rotationError) return rotationError;
-      fs.appendFileSync(target, line, 'utf8');
-      return undefined;
-    });
+    const writeError = withLogLock(
+      target,
+      () => {
+        const rotationError = rotateIfNeeded(target, MAX_LOG_BYTES - lineBytes);
+        if (rotationError) return rotationError;
+        fs.appendFileSync(target, line, 'utf8');
+        return undefined;
+      },
+      250,
+    );
     if (writeError) throw writeError;
     return undefined;
   } catch (error) {

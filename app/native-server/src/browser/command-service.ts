@@ -481,6 +481,9 @@ export class BrowserCommandService {
           kind: element.kind,
           role: element.role,
           text: typeof element.text === 'string' ? element.text.slice(0, 160) : '',
+          ...(typeof element.context === 'string' && element.context
+            ? { context: element.context.slice(0, 83) }
+            : {}),
           ...(element.enabled === false ? { disabled: true } : {}),
           ...(element.visible === false ? { hidden: true } : {}),
           ...(typeof element.label === 'string' && element.label

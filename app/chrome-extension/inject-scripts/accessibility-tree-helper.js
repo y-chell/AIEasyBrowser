@@ -618,6 +618,8 @@
     return summary;
   }
 
+  const EDITOR_SELECTOR =
+    '[contenteditable="true" i],[contenteditable=""],[contenteditable="plaintext-only" i]';
   const COMPACT_ELEMENT_SELECTOR = [
     'a[href]',
     'button',
@@ -625,7 +627,8 @@
     'textarea',
     'select',
     'summary',
-    '[contenteditable="true"]',
+    EDITOR_SELECTOR,
+    '[onclick]',
     '[role="button"]',
     '[role="link"]',
     '[role="textbox"]',
@@ -681,12 +684,18 @@
     return text.length > maxLength ? text.substring(0, maxLength) + '...' : text;
   }
 
+  function includesEditorText(el) {
+    return Boolean(el.closest(EDITOR_SELECTOR) || el.querySelector(EDITOR_SELECTOR));
+  }
+
   function inferSafeLabel(el) {
     const tag = el.tagName.toLowerCase();
     const root = el.getRootNode();
     // Read label text, never the value of a referenced form control.
     const labelText = (label) =>
-      label && !['input', 'textarea', 'select'].includes(label.tagName.toLowerCase())
+      label &&
+      !includesEditorText(label) &&
+      !['input', 'textarea', 'select'].includes(label.tagName.toLowerCase())
         ? normalizeText(label.textContent || '')
         : '';
     const labelled = normalizeText(
@@ -712,7 +721,7 @@
     if (placeholder) return placeholder;
     const title = normalizeText(el.getAttribute('title') || '');
     if (title) return title;
-    if (['input', 'textarea', 'select'].includes(tag)) return '';
+    if (['input', 'textarea', 'select'].includes(tag) || includesEditorText(el)) return '';
     return inferLabel(el) || normalizeText(el.textContent || '');
   }
 
@@ -738,9 +747,9 @@
     const role = (el.getAttribute('role') || '').toLowerCase();
     if (tag === 'input') return `input:${(el.getAttribute('type') || 'text').toLowerCase()}`;
     if (tag === 'textarea' || tag === 'select' || tag === 'button' || tag === 'a') return tag;
+    if (el.matches(EDITOR_SELECTOR)) return 'contenteditable';
     if (role) return `role:${role}`;
     if (tag === 'summary') return 'summary';
-    if (el.getAttribute('contenteditable') === 'true') return 'contenteditable';
     return tag;
   }
 
@@ -767,7 +776,10 @@
         attrs[name] = value.length > 80 ? value.substring(0, 80) + '...' : value;
       }
     }
-    if (['input', 'textarea', 'select'].includes(tag)) {
+    if (el.matches(EDITOR_SELECTOR)) {
+      attrs.hasValue = Boolean(el.textContent);
+      attrs.readOnly = el.closest('[aria-readonly="true"]') ? true : undefined;
+    } else if (['input', 'textarea', 'select'].includes(tag)) {
       const field = /** @type {HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement} */ (el);
       attrs.required = field.required === true || undefined;
       attrs.readOnly = 'readOnly' in field && field.readOnly === true ? true : undefined;
@@ -794,16 +806,40 @@
     return Object.fromEntries(Object.entries(attrs).filter(([, value]) => value !== undefined));
   }
 
+  function itemContext(el) {
+    // Disambiguate repeated actions without returning an entire card or form value.
+    for (let row = el.parentElement; row; row = row.parentElement) {
+      if (
+        !row.matches('li,tr,article,[role="row"],[role="listitem"]') &&
+        !/(?:^|[\s_-])item(?:\s|$)/i.test(row.getAttribute('class') || '')
+      )
+        continue;
+      const title = row.querySelector('h1,h2,h3,h4,[role="heading"],[class*="title" i]');
+      if (
+        title &&
+        !title.closest('[aria-hidden="true"],input,textarea,select,' + EDITOR_SELECTOR) &&
+        !title.querySelector('input,textarea,select,' + EDITOR_SELECTOR) &&
+        isVisible(title)
+      ) {
+        return compactText(title.innerText ?? title.textContent, 80);
+      }
+      return '';
+    }
+    return '';
+  }
+
   function summarizeCompactElement(el, options = {}) {
     const ref = getOrCreateRef(el);
     const label = inferSafeLabel(el);
-    const visibleText = ['button', 'a', 'summary'].includes(el.tagName.toLowerCase())
-      ? normalizeText(typeof el.innerText === 'string' ? el.innerText : el.textContent || '')
-      : '';
+    const visibleText =
+      ['button', 'a', 'summary'].includes(el.tagName.toLowerCase()) && !includesEditorText(el)
+        ? normalizeText(typeof el.innerText === 'string' ? el.innerText : el.textContent || '')
+        : '';
     const text = visibleText || label;
     return {
       ref,
-      kind: compactElementKind(el),
+      kind: options.inferred ? 'clickable' : compactElementKind(el),
+      ...(options.context ? { context: options.context } : {}),
       tag: el.tagName.toLowerCase(),
       role: inferRole(el),
       text: compactText(text, 120),
@@ -818,7 +854,7 @@
 
   function summarizeCompactForm(el, options = {}) {
     const controls = Array.from(
-      el.querySelectorAll('input, textarea, select, button, [contenteditable="true"]'),
+      el.querySelectorAll('input, textarea, select, button,' + EDITOR_SELECTOR),
     ).filter((item) => item instanceof Element && isVisible(item));
     return {
       ref: getOrCreateRef(el),
@@ -875,7 +911,11 @@
     const blocks = [];
     const seen = new Set();
     for (const el of result.elements) {
-      if (el.closest('nav, footer, aside, [role="navigation"], [aria-hidden="true"]')) continue;
+      if (
+        el.closest('nav, footer, aside, [role="navigation"], [aria-hidden="true"]') ||
+        includesEditorText(el)
+      )
+        continue;
       const tag = el.tagName.toLowerCase();
       const text = compactText(el.textContent || '', tag.startsWith('h') ? 140 : 220);
       if (!text || seen.has(text)) continue;
@@ -898,7 +938,7 @@
 
   // Compact scans spend their budget on what is currently on screen. Keep this
   // separate from isVisible: DOM queries and actions also need offscreen targets.
-  function createCompactElementRanker() {
+  function createCompactDiscovery() {
     const styles = new WeakMap();
     const styleOf = (el) => {
       if (!styles.has(el)) styles.set(el, window.getComputedStyle(el));
@@ -907,7 +947,21 @@
     const parentOf = (el) => el.assignedSlot || el.parentElement || el.getRootNode()?.host;
     const clips = (value) => /^(auto|scroll|hidden|clip|overlay)$/.test(value);
 
-    return (el) => {
+    const inferred = new WeakSet();
+    const panels = new WeakMap();
+    const additionalMatch = (el) => {
+      if (!['DIV', 'SPAN', 'LI', 'LABEL'].includes(el.tagName) || styleOf(el).cursor !== 'pointer')
+        return false;
+      const parent = parentOf(el);
+      // The cursor is inherited. Report the target, not every span of its label.
+      if ((parent && styleOf(parent).cursor === 'pointer') || el.closest(COMPACT_ELEMENT_SELECTOR))
+        return false;
+      if (!el.getAttribute('aria-label') && !el.getAttribute('title') && !el.textContent?.trim())
+        return false;
+      inferred.add(el);
+      return true;
+    };
+    const rank = (el) => {
       const rect = el.getBoundingClientRect();
       let left = Math.max(0, rect.left);
       let top = Math.max(0, rect.top);
@@ -923,6 +977,7 @@
           style.display === 'none' ||
           style.opacity === '0' ||
           current.getAttribute('aria-hidden') === 'true' ||
+          current.hasAttribute('inert') ||
           (current.tagName.toLowerCase() === 'dialog' && !current.hasAttribute('open'))
         ) {
           return null;
@@ -934,6 +989,14 @@
         ) {
           inDialog = true;
         }
+        if (!panels.has(current))
+          panels.set(
+            current,
+            ['fixed', 'sticky'].includes(style.position) &&
+              current.matches(COMPACT_OVERLAY_SELECTOR) &&
+              isOverlayCandidate(current),
+          );
+        if (panels.get(current)) inDialog = true;
         // Unsupported pseudo-classes must not break scans on older Chromium.
         try {
           if (current.matches(':popover-open')) inDialog = true;
@@ -957,9 +1020,14 @@
           }
         }
       }
-      if (right <= left || bottom <= top) return 3;
+      if (right <= left || bottom <= top) return inferred.has(el) ? null : 3;
+      if (inferred.has(el)) {
+        const hit = el.getRootNode().elementFromPoint((left + right) / 2, (top + bottom) / 2);
+        if (!hit || !el.contains(hit)) return null;
+      }
       return inDialog ? 0 : inNavigation ? 2 : 1;
     };
+    return { additionalMatch, rank, inferred };
   }
 
   function scanCompactPage(options = {}) {
@@ -969,10 +1037,11 @@
     const includeIframes = options.includeIframes !== false;
     const includeCoordinates = options.includeCoordinates !== false;
 
+    const discovery = createCompactDiscovery();
     const elementResult = collectCssMatches(COMPACT_ELEMENT_SELECTOR, document, {
       includeHidden: false,
       limit: maxElements,
-      rank: createCompactElementRanker(),
+      ...discovery,
     });
     const formResult = collectCssMatches(COMPACT_FORM_SELECTOR, document, {
       includeHidden: false,
@@ -990,7 +1059,13 @@
       : { elements: [], totalMatches: 0, truncated: false };
 
     const elements = Array.isArray(elementResult.elements)
-      ? elementResult.elements.map((el) => summarizeCompactElement(el, { includeCoordinates }))
+      ? elementResult.elements.map((el) =>
+          summarizeCompactElement(el, {
+            includeCoordinates,
+            inferred: discovery.inferred.has(el),
+            context: itemContext(el),
+          }),
+        )
       : [];
     const forms = Array.isArray(formResult.elements)
       ? formResult.elements.map((el) => summarizeCompactForm(el, { includeCoordinates }))
@@ -1107,7 +1182,10 @@
       visited.add(node);
 
       try {
-        if (node.matches(selector) && (includeHidden || isVisible(node))) {
+        if (
+          (node.matches(selector) || options.additionalMatch?.(node)) &&
+          (includeHidden || isVisible(node))
+        ) {
           const priority = rank ? rank(node) : 0;
           if (priority !== null) {
             totalMatches++;

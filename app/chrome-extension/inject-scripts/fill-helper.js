@@ -69,13 +69,19 @@ if (window.__FILL_HELPER_INITIALIZED__) {
       // Check if element is visible
       if (!elementInfo.isVisible) {
         return {
-          error: `Element with selector "${selector}" is not visible`,
+          error: 'NOT_INTERACTABLE: fill target is not visible or is covered',
           elementInfo,
         };
       }
 
-      // Check if element is an input, textarea, or select
       const validTags = ['INPUT', 'TEXTAREA', 'SELECT'];
+      const isEditor = (el) =>
+        el.isContentEditable === true && !el.parentElement?.isContentEditable;
+      const isFillable = (el) => validTags.includes(el.tagName) || isEditor(el);
+      const notFillable = () => ({
+        error: `NOT_INTERACTABLE: ${element.tagName} (${ref || selector}) is not a form control or editable host`,
+        elementInfo,
+      });
       // Keep a permissive list to allow type-specific branches below to handle behavior
       const validInputTypes = [
         'text',
@@ -96,7 +102,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         'range',
       ];
 
-      if (!validTags.includes(element.tagName)) {
+      if (!isFillable(element)) {
         // If the element is a custom element with open shadow root, try to find a fillable inner control
         try {
           const anyEl = /** @type {any} */ (element);
@@ -104,9 +110,6 @@ if (window.__FILL_HELPER_INITIALIZED__) {
           if (sr) {
             // Search common fillable targets inside shadow root (breadth-first)
             const queue = Array.from(sr.children || []);
-            const isFillable = (el) =>
-              !!el &&
-              (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT');
             while (queue.length) {
               const cur = queue.shift();
               if (!cur) continue;
@@ -123,23 +126,12 @@ if (window.__FILL_HELPER_INITIALIZED__) {
                 }
               } catch (_) {}
             }
-            if (!validTags.includes(element.tagName)) {
-              return {
-                error: `Element with selector "${selector}" is not a fillable element (must be INPUT, TEXTAREA, or SELECT)`,
-                elementInfo,
-              };
-            }
+            if (!isFillable(element)) return notFillable();
           } else {
-            return {
-              error: `Element with selector "${selector}" is not a fillable element (must be INPUT, TEXTAREA, or SELECT)`,
-              elementInfo,
-            };
+            return notFillable();
           }
         } catch (_) {
-          return {
-            error: `Element with selector "${selector}" is not a fillable element (must be INPUT, TEXTAREA, or SELECT)`,
-            elementInfo,
-          };
+          return notFillable();
         }
       }
 
@@ -158,7 +150,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
       if (
         element.matches(':disabled') ||
         element.readOnly ||
-        element.closest('[aria-disabled="true"], [inert]')
+        element.closest('[aria-disabled="true"], [aria-readonly="true"], [inert]')
       ) {
         return {
           error: 'NOT_INTERACTABLE: form control is disabled, readonly, or inert',
@@ -169,8 +161,39 @@ if (window.__FILL_HELPER_INITIALIZED__) {
       // Scroll element into view
       element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
 
-      // Focus the element
+      const editingHost = isEditor(element);
       element.focus();
+
+      if (editingHost) {
+        const root = element.getRootNode();
+        if (
+          root.activeElement !== element ||
+          !element.isConnected ||
+          !isEditor(element) ||
+          element.closest('[aria-readonly="true"], [aria-disabled="true"], [inert]')
+        ) {
+          return { error: 'NOT_INTERACTABLE: target lost focus or editability before input' };
+        }
+        const selection = root.getSelection?.() || window.getSelection();
+        if (!selection) return { error: 'NOT_INTERACTABLE: no editable selection available' };
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        selection.removeAllRanges();
+        selection.addRange(range);
+        if (!element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) {
+          return { error: 'NOT_INTERACTABLE: selection is outside the editable host' };
+        }
+        // Native editing keeps undo, paragraph handling and editor input listeners intact.
+        // Assigning textContent/innerHTML only updates the DOM, not the editor model.
+        const text = String(value);
+        const ok =
+          (text === '' && selection.isCollapsed) ||
+          document.execCommand(text === '' ? 'delete' : 'insertText', false, text);
+        element.blur();
+        return ok
+          ? { success: true, message: 'Editable content replaced', elementInfo }
+          : { error: 'Browser rejected editing command; inspect the editor before retrying' };
+      }
 
       // Type-specific handling for tricky inputs first
       if (element.tagName === 'INPUT' && element.type === 'checkbox') {
@@ -338,10 +361,10 @@ if (window.__FILL_HELPER_INITIALIZED__) {
     }
 
     // Check if element is actually visible at its center point
-    const centerX = rect.left + rect.width / 2;
-    const centerY = rect.top + rect.height / 2;
+    const centerX = (Math.max(0, rect.left) + Math.min(window.innerWidth, rect.right)) / 2;
+    const centerY = (Math.max(0, rect.top) + Math.min(window.innerHeight, rect.bottom)) / 2;
 
-    const elementAtPoint = document.elementFromPoint(centerX, centerY);
+    const elementAtPoint = element.getRootNode().elementFromPoint(centerX, centerY);
     if (!elementAtPoint) return false;
 
     return element === elementAtPoint || element.contains(elementAtPoint);

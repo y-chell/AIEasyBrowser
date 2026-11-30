@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'node:fs';
 import os from 'node:os';
+import { Worker } from 'node:worker_threads';
+import { once } from 'node:events';
 import path from 'node:path';
 import {
   LOG_FILE_NAME,
@@ -130,6 +132,42 @@ describe('diagnostic log records', () => {
 });
 
 describe('log failure handling', () => {
+  test('retains a completion exactly once when a competing writer releases its lock', async () => {
+    const lock = getLogFilePath() + '.lock';
+    const gate = new Int32Array(new SharedArrayBuffer(4));
+    const worker = new Worker(
+      `
+      const {parentPort, workerData: {lock, gate}} = require('node:worker_threads');
+      const fs = require('node:fs');
+      fs.writeFileSync(lock, 'owner', {flag:'wx'});
+      parentPort.postMessage('locked');
+      Atomics.wait(gate, 0, 0, 5000);
+      fs.unlinkSync(lock);
+    `,
+      { eval: true, workerData: { lock, gate } },
+    );
+    try {
+      await once(worker, 'message');
+      const open = fs.openSync.bind(fs);
+      jest.spyOn(fs, 'openSync').mockImplementation((...args) => {
+        try {
+          return open(...args);
+        } catch (err) {
+          if (args[0] === lock) {
+            Atomics.store(gate, 0, 1);
+            Atomics.notify(gate, 0);
+          }
+          throw err;
+        }
+      });
+      expect(logger.info({ event: 'usage.command', requestId: 'concurrent' })).toBeUndefined();
+      expect(readRecords().map((r) => r.requestId)).toEqual(['concurrent']);
+      expect(Atomics.load(gate, 0)).toBe(1);
+    } finally {
+      await worker.terminate();
+    }
+  });
+
   test('rejects writes and probes while another owner holds the log lock', () => {
     const target = getLogFilePath();
     fs.writeFileSync(target, 'EVIDENCE');

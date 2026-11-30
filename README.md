@@ -286,6 +286,12 @@ Storage uses `%LOCALAPPDATA%/aieasybrowser/logs` on Windows, `~/Library/Logs/aie
 
 Three consecutive successful scans/views, scan truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
 
+### Editing rich text and verifying navigation (2026-11-30)
+
+`scan` can return non-semantic pointer targets as `kind:"clickable"`. In lists and drawers, use the item title in `context`, when available, to distinguish repeated actions. `fill` replaces text in a `contenteditable` host, including multiple lines, without a separate click or clear. Verify that the app accepted the edit using a counter, save indicator or reopened content.
+
+For SPA navigation, `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` requires the URL substring and a visible CSS match in the same document sample. Choose a selector unique to the destination; `kind:"url"` still only checks the address. Concurrent CLI log writers wait up to 250 ms for transient lock contention, then report an error without stealing the lock or replaying the browser action.
+
 ## License
 
 [MIT](LICENSE)

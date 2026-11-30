@@ -560,6 +560,47 @@ describe('named CLI browser workflows', () => {
     },
   );
 
+  test('forwards the item context of a repeated scan action', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    Object.assign(fixture.frames[0].elements[0], {
+      kind: 'clickable',
+      text: 'Edit',
+      context: 'Draft B',
+    });
+    send.mockResolvedValueOnce(success(fixture));
+    const scanned = await run({ command: 'scan' });
+    expect((scanned.result as any).elements[0]).toMatchObject({
+      text: 'Edit',
+      context: 'Draft B',
+      ref: expect.any(String),
+    });
+  });
+
+  test('requires both destination markers before dispatching a page wait', async () => {
+    await run({ command: 'use', tabId: 7 });
+    send.mockClear();
+    for (const condition of [
+      { kind: 'page', url: '/file' },
+      { kind: 'page', url: ' ', selector: 'article' },
+    ]) {
+      expect(await run({ command: 'wait', condition })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_ARGUMENT' },
+      });
+    }
+    expect(send).not.toHaveBeenCalled();
+    const condition = { kind: 'page', url: '/file', selector: 'article' };
+    send.mockResolvedValueOnce(
+      success({ kind: 'page', observed: { urlMatched: true, elementVisible: true } }),
+    );
+    expect(await run({ command: 'wait', condition, scan: false })).toMatchObject({ ok: true });
+    expect(send.mock.calls[0][0]).toMatchObject({
+      name: 'chrome_wait_for',
+      args: expect.objectContaining({ condition }),
+    });
+  });
+
   test('keeps a combobox display text separate from its accessible label', async () => {
     await run({ command: 'use', tabId: 7 });
     const fixture = scanFixture();

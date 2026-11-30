@@ -35,6 +35,13 @@ export const browserConditionSchema = z.discriminatedUnion('kind', [
     })
     .strict(),
   z.object({ kind: z.literal('url'), ...stringCondition }).strict(),
+  z
+    .object({
+      kind: z.literal('page'),
+      url: z.string().trim().min(1),
+      selector: z.string().trim().min(1),
+    })
+    .strict(),
   z.object({ kind: z.literal('title'), ...stringCondition }).strict(),
   z.object({ kind: z.literal('javascript'), predicate: z.string().min(1) }).strict(),
   z
