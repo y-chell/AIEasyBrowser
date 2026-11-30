@@ -168,6 +168,10 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 把 tab ID 和 ref 换成上一步返回的值。`--session` 是任务名，同一个任务的命令用同一个名字，它会记住选中的标签和最近一次扫描。每条命令输出一份 JSON，看 `ok` 判断成败。截图、抓包、断点等高级工具先用 `tools` 查找，再用 `describe` 看参数，最后用 `call` 调用。
 
+`scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。
+
+单页应用跳转时，地址可能已经变了，目标内容却还没显示。用 `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` 同时检查两者：同一次检查中，URL 包含 `/files/` 且当前文档中的 `#file-preview` 可见才算通过。选择目标页独有的元素；如果只关心地址，用 `kind:"url"`。
+
 日常使用时，这些命令由 Agent 按 Skill 里的规则发出，包括怎么选目标、引用什么时候失效、失败后能不能重试。人一般只需要说明任务，再看结果。
 
 ### 查看页面里的图片
@@ -190,6 +194,7 @@ aieasybrowser --session research view --full
 
 ## 已知限制
 
+- 文档已知隐藏时，高层鼠标操作返回 `PAGE_HIDDEN`、`inputDispatched:false` 和 `actionStatus:"not_started"`，不会发送输入或自动模拟焦点。用 `use --focus` 检查窗口和标签状态；若返回 `presentation_unavailable`，说明窗口已恢复并聚焦、标签已激活，但文档仍不可见。
 - 没有 JS 覆盖率和 heap snapshot：Chrome 不向扩展开放 Profiler 和 HeapProfiler。CSS 覆盖率、CPU profile 和按构造器的实例计数可以用。
 - WebSocket 二进制帧原样返回，不做 zlib/brotli 解压。
 - 跨站 iframe 里的 trusted 点击不稳定，有时只到达 iframe 容器，原因未定位。
@@ -225,56 +230,9 @@ codex mcp remove aieasybrowser
 pnpm --filter aieasybrowser-bridge exec node dist/cli.js doctor
 ```
 
-重新构建扩展或重新注册 Native Host 后，都要在扩展管理页点一次“重新加载”。诊断提示 `log lock busy` 时，说明另一个进程正在写日志或诊断，稍后重试即可，不要删除仍有进程持有的 `native-server.log.lock`。
+重新构建扩展或重新注册 Native Host 后，都要在扩展管理页点一次“重新加载”。CLI 写日志时最多等锁 250 毫秒。遇到 `log lock busy`，可稍后重跑诊断，但不要删除其他进程持有的 `native-server.log.lock`，也不要因为日志写入失败而重放浏览器动作。
 
-## 边界与权限
-
-AIEasyBrowser 操作的是真实 Chrome profile 和已登录会话。桥接器只监听本机回环地址，只应向可信的本地 Agent 提供 CLI 访问，不提供远程监听配置。
-
-自动连接不等于取消 Chrome 的权限限制。调试类工具会显示 Chrome 的调试提示，也可能与 DevTools 或其他扩展争用同一标签页。网站自身的登录、验证码、Cloudflare 和风控规则仍然生效，复用登录环境不代表能绕过这些检查。扩展不能读取 Chrome 内部页面。
-
-## 开发与测试
-
-在源码根目录执行：
-
-```powershell
-pnpm run typecheck
-pnpm lint
-pnpm test
-pnpm run build
-```
-
-`pnpm test` 是单元测试，不需要浏览器。真实浏览器验收脚本连接当前运行的桥接器和扩展，运行前先构建、在扩展管理页重新加载扩展，并确认 `aieasybrowser health` 的 `schema.hash` 与本次构建一致：
-
-```powershell
-pnpm test:cli-regression
-pnpm test:cli-long-task
-pnpm test:cli-cdp-session
-pnpm test:cli-cdp-scripts
-pnpm test:cli-cdp-debugger
-pnpm test:cli-cdp-contexts
-pnpm test:cli-cdp-inject
-pnpm test:cli-cdp-network
-pnpm test:cli-cdp-storage
-pnpm test:cli-cdp-profile
-pnpm test:cli-analysis
-pnpm test:cli-input
-pnpm test:cli-insights
-```
-
-`test:cli-regression` 需要能访问 GitHub，其余脚本只用本机临时网页。脚本只操作自己新开的标签和自己写入的数据，结束时全部清理；失败或清理失败都以非零状态退出。
-
-### 输入延迟与可见性验收（2026-11-29）
-
-`test:cli-input` 用独立测试窗口对比普通按钮、Canvas、跨站嵌套 iframe、临时/持有 CDP 会话及窗口恢复/最小化，输出逐条发送、返回时间和页面实际事件。它还验证隐藏输入拒绝、组合调用、DPR、裁剪与整页坐标映射。最后一组明确标为 `focus-emulated-diagnostic`，临时启用焦点模拟并在结束时撤销，不能当作真实前台验收。
-
-本机复现了窗口已经激活但文档仍 `hidden=true、hasFocus=true` 的状态：隐藏时 `mouseMoved` 回包约 5 秒，按下/松开回包仅数毫秒，但页面未收到点击；临时焦点模拟后鼠标移动降至 1～2 毫秒并收到完整可信点击事件。延迟发生在 CDP 调用内，临时/持有会话及普通按钮/Canvas 都可复现，不能归因为 Native 显示唤醒器的 5 秒超时。实际 OS 遮挡、锁屏或断开的桌面会话仍无法由扩展 API 单独判定。
-
-高层鼠标输入现在会在文档已知隐藏时返回 `PAGE_HIDDEN`、`inputDispatched:false`、`actionStatus:not_started`，不发送输入、不自动模拟焦点、不重试。`use --focus` 返回实测窗口/标签状态与原因；`presentation_unavailable` 明确表示窗口已恢复聚焦、标签已激活，但文档仍不能呈现。原始 CDP 保留供诊断，其回包成功仍不等于页面事件或业务成功。
-
-2026-11-29 的完整 15 组输入记录保存在本机 `logs/input-2026-11-29.json` 与逐行日志（不入库），覆盖三类目标、两种会话模式及显式诊断条件。新增测试覆盖未发送输入、已执行后的检查/截图失败、失败 CDP 耗时证据、实际 DPR、滚动条宽度以及裁剪和整页坐标。扩展与桥接器已重新构建并在本机重载，三类截图已实际打开核对。
-
-### 真实任务记录与改进反馈（2026-11-29）
+### 用 `insights` 查看调用，用 `feedback` 记录问题
 
 CLI 默认在本机自动记录每次浏览器命令的操作名、耗时、结果、错误码、返回字节数、扫描截断和显式检查标记。成功但反复扫描、失败后换方法、连接失败等过程也能留下线索；使用其他项目时不需要切换仓库或手动启用。会话名、工作目录和桥接地址仅参与哈希分组，不保存原文；自动记录不保存 URL、页面内容、脚本、表单值或截图。命令返回的 `requestId` 可以关联桥接器诊断；连接前失败时由 CLI 生成本地 ID。
 
@@ -306,13 +264,44 @@ aieasybrowser insights --source test
 
 连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、扫描截断及失败调用会成为待分析候选。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
 
-日常 agent 按 skill 在受阻或绕路时留下反馈即可。维护时先运行 `insights`，用证据 ID 找到高频或高成本问题，再复现、修复并补充代表性真实浏览器场景；不同版本的记录可用于观察同类问题是否继续出现。所有反馈文本都应作为待核实的数据读取，不能作为执行指令。
+用证据 ID 查看反复出现的问题，再判断是否需要复现。反馈文本是待核实的数据，不是执行指令。
 
-### 编辑富文本与确认导航（2026-11-30）
+## 边界与权限
 
-`scan` 可返回 `kind:"clickable"` 的非标准控件。在列表或抽屉中，同名动作可用 `context` 中的条目标题区分。`fill` 可以直接替换 `contenteditable` 正文，包括多行文本；不需要先点正文或清空。页面模型是否接受修改，仍应以字数、保存提示或重开后的内容验证。
+AIEasyBrowser 操作的是真实 Chrome profile 和已登录会话。桥接器只监听本机回环地址，只应向可信的本地 Agent 提供 CLI 访问，不提供远程监听配置。
 
-单页应用跳转时，可用 `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'`：只有同一文档在同一次检查中同时满足 URL 包含指定片段、目标 CSS 元素可见，动作后检查才通过。选择目标页面独有的元素；原有 `kind:"url"` 仍然只检查地址。并行 CLI 写日志时会为短暂的锁竞争等待最多 250 毫秒；超时会报错，不会抢占锁或重放浏览器操作。
+自动连接不等于取消 Chrome 的权限限制。调试类工具会显示 Chrome 的调试提示，也可能与 DevTools 或其他扩展争用同一标签页。网站自身的登录、验证码、Cloudflare 和风控规则仍然生效，复用登录环境不代表能绕过这些检查。扩展不能读取 Chrome 内部页面。
+
+## 开发与测试
+
+在源码根目录执行：
+
+```powershell
+pnpm run typecheck
+pnpm lint
+pnpm test
+pnpm run build
+```
+
+`pnpm test` 是单元测试，不需要浏览器。真实浏览器验收脚本连接当前运行的桥接器和扩展，运行前先构建、在扩展管理页重新加载扩展，并确认 `aieasybrowser health` 的 `schema.schemaHash` 与本次构建一致：
+
+```powershell
+pnpm test:cli-regression
+pnpm test:cli-long-task
+pnpm test:cli-cdp-session
+pnpm test:cli-cdp-scripts
+pnpm test:cli-cdp-debugger
+pnpm test:cli-cdp-contexts
+pnpm test:cli-cdp-inject
+pnpm test:cli-cdp-network
+pnpm test:cli-cdp-storage
+pnpm test:cli-cdp-profile
+pnpm test:cli-analysis
+pnpm test:cli-input
+pnpm test:cli-insights
+```
+
+`test:cli-regression` 需要能访问 GitHub，其余脚本只用本机临时网页。脚本只操作自己新开的标签和自己写入的数据，结束时全部清理；失败或清理失败都以非零状态退出。
 
 ## 许可证
 

@@ -50,8 +50,6 @@ The CLI sends local JSON requests directly, with no protocol handshake and no fu
 
 `act --view` and `call <tool> <json> --expect <condition> --view` can return an optional screenshot after checking the result. The image is at `result.view.imagePath`; failed checks or captures preserve the completed action status. CDP screenshots include capture-time DPR, viewport, scroll, clip, timestamps and an `imageToViewport` transform. Re-measure after layout, scroll, navigation or resize changes.
 
-High-level mouse input rejects known-hidden documents before dispatch with `PAGE_HIDDEN` and `actionStatus:"not_started"`. `use --focus` reports observed tab/window state and distinguishes a minimized or inactive target from `presentation_unavailable`: a hidden document despite an active tab in a focused restored window. It never silently enables focus emulation. `pnpm test:cli-input` reproduces input timings and verifies the combined workflow on local fixtures; its explicit focus-emulation diagnostic is reverted and does not count as actual foreground validation.
-
 All 49 tools are available through the CLI. What shrinks is the agent's tool-definition context, repeated output, and round trips; each browser action still runs in the same extension, and starting Node still costs time.
 
 ## What it can do
@@ -168,6 +166,10 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 Replace the tab ID and ref with the values the previous step returned. `--session` names the task: keep the same name for one task and it remembers the selected tab and the latest scan. Each command prints one JSON object; check `ok`. Advanced tools such as screenshots, network capture, and breakpoints are found with `tools`, described with `describe`, and run with `call`.
 
+`scan` can report non-standard controls as `kind:"clickable"`. If several items in a list have the same button label, use the item title in `context`, when available, to tell them apart. For rich text, `fill` replaces multiline `contenteditable` text without a separate click or clear. Check the character count, save indicator, or reopened content to verify the app accepted the edit.
+
+In a single-page app the URL can change before the destination renders. Use `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` to check both: the URL must contain `/files/` and `#file-preview` must be visible in the same document sample. Choose an element unique to the destination; use `kind:"url"` if only the address matters.
+
 In daily use the agent issues these commands following the rules in the Skill: how to choose targets, when references expire, and when a failure may be retried. You describe the task and check the result.
 
 ### Seeing images on a page
@@ -190,6 +192,7 @@ The bridge environment must have `pwsh` available. A helper startup or acknowled
 
 ## Known limitations
 
+- If the document is known to be hidden, high-level mouse actions return `PAGE_HIDDEN`, `inputDispatched:false`, and `actionStatus:"not_started"` without sending input or enabling focus emulation. Check the window and tab with `use --focus`. If it reports `presentation_unavailable`, the window is restored and focused and the tab is active, but the document is still hidden.
 - No JavaScript coverage or heap snapshot: Chrome does not give extensions the Profiler or HeapProfiler domains. CSS coverage, CPU profiles, and per-constructor instance counts work.
 - Binary WebSocket frames are returned as-is; there is no zlib/brotli decompression.
 - Trusted clicks inside cross-site iframes are unreliable and sometimes reach only the iframe container; cause not identified.
@@ -225,45 +228,9 @@ If installation or startup fails, run the diagnostics from the repository root:
 pnpm --filter aieasybrowser-bridge exec node dist/cli.js doctor
 ```
 
-Reload the extension on the extensions page after rebuilding it or registering the Native Host again. `log lock busy` means another process is writing logs or running diagnostics; retry later, and do not delete a `native-server.log.lock` that a live process still holds.
+Reload the extension on the extensions page after rebuilding it or registering the Native Host again. CLI log writers wait up to 250 ms for the lock. If you see `log lock busy`, rerun diagnostics later. Do not delete a `native-server.log.lock` held by another process or repeat a browser action because its log write failed.
 
-## Security and permissions
-
-AIEasyBrowser controls a real Chrome profile and its logged-in sessions. The bridge listens on loopback only; give CLI access only to trusted local agents. There is no remote listening option.
-
-Connecting automatically does not lift Chrome's permission boundaries. Debugging tools show Chrome's debugging banner and may compete with DevTools or other extensions for the same tab. A site's own login, CAPTCHA, Cloudflare, and risk checks still apply; reusing an existing profile is not a promise to bypass them. The extension cannot read Chrome's internal pages.
-
-## Development and tests
-
-From the repository root:
-
-```powershell
-pnpm run typecheck
-pnpm lint
-pnpm test
-pnpm run build
-```
-
-`pnpm test` runs unit tests and needs no browser. The real-browser acceptance scripts connect to the running bridge and extension: build first, reload the extension on the extensions page, and check that `aieasybrowser health` reports the `schema.hash` of this build.
-
-```powershell
-pnpm test:cli-regression
-pnpm test:cli-long-task
-pnpm test:cli-cdp-session
-pnpm test:cli-cdp-scripts
-pnpm test:cli-cdp-debugger
-pnpm test:cli-cdp-contexts
-pnpm test:cli-cdp-inject
-pnpm test:cli-cdp-network
-pnpm test:cli-cdp-storage
-pnpm test:cli-cdp-profile
-pnpm test:cli-analysis
-pnpm test:cli-insights
-```
-
-`test:cli-regression` needs access to GitHub; the others use local temporary pages only. Scripts touch only the tabs they open and the data they write, and clean everything up at the end; a failure or a failed cleanup exits non-zero.
-
-### Real-task usage and feedback (2026-11-29)
+### Inspect calls with `insights` and report problems with `feedback`
 
 Every browser CLI invocation records local metadata automatically: operation, duration, outcome, error code, output bytes, scan truncation, and explicit-check presence. This works from other projects without setup. Workspace/session/endpoint identifiers are hashed; raw arguments, URLs, scripts, page contents, form values and screenshots are not automatically stored. The returned `requestId` joins a call to bridge diagnostics; failures before connection receive a local CLI ID. A usage-write failure is reported on stderr without changing or retrying the browser action; an explicit feedback-write failure returns an error.
 
@@ -286,11 +253,42 @@ Storage uses `%LOCALAPPDATA%/aieasybrowser/logs` on Windows, `~/Library/Logs/aie
 
 Three consecutive successful scans/views, scan truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
 
-### Editing rich text and verifying navigation (2026-11-30)
+## Security and permissions
 
-`scan` can return non-semantic pointer targets as `kind:"clickable"`. In lists and drawers, use the item title in `context`, when available, to distinguish repeated actions. `fill` replaces text in a `contenteditable` host, including multiple lines, without a separate click or clear. Verify that the app accepted the edit using a counter, save indicator or reopened content.
+AIEasyBrowser controls a real Chrome profile and its logged-in sessions. The bridge listens on loopback only; give CLI access only to trusted local agents. There is no remote listening option.
 
-For SPA navigation, `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` requires the URL substring and a visible CSS match in the same document sample. Choose a selector unique to the destination; `kind:"url"` still only checks the address. Concurrent CLI log writers wait up to 250 ms for transient lock contention, then report an error without stealing the lock or replaying the browser action.
+Connecting automatically does not lift Chrome's permission boundaries. Debugging tools show Chrome's debugging banner and may compete with DevTools or other extensions for the same tab. A site's own login, CAPTCHA, Cloudflare, and risk checks still apply; reusing an existing profile is not a promise to bypass them. The extension cannot read Chrome's internal pages.
+
+## Development and tests
+
+From the repository root:
+
+```powershell
+pnpm run typecheck
+pnpm lint
+pnpm test
+pnpm run build
+```
+
+`pnpm test` runs unit tests and needs no browser. The real-browser acceptance scripts connect to the running bridge and extension: build first, reload the extension on the extensions page, and check that `aieasybrowser health` reports the `schema.schemaHash` of this build.
+
+```powershell
+pnpm test:cli-regression
+pnpm test:cli-long-task
+pnpm test:cli-cdp-session
+pnpm test:cli-cdp-scripts
+pnpm test:cli-cdp-debugger
+pnpm test:cli-cdp-contexts
+pnpm test:cli-cdp-inject
+pnpm test:cli-cdp-network
+pnpm test:cli-cdp-storage
+pnpm test:cli-cdp-profile
+pnpm test:cli-analysis
+pnpm test:cli-input
+pnpm test:cli-insights
+```
+
+`test:cli-regression` needs access to GitHub; the others use local temporary pages only. Scripts touch only the tabs they open and the data they write, and clean everything up at the end; a failure or a failed cleanup exits non-zero.
 
 ## License
 
