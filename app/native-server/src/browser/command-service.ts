@@ -80,18 +80,26 @@ function decodeToolResult(result: BrowserToolResult, toolName: string): unknown 
           : 'Browser tool failed';
     const directInteraction =
       toolName === 'chrome_click_element' || toolName === 'chrome_fill_or_select';
-    const code = /\bSTALE_DOCUMENT:/.test(message)
-      ? 'STALE_DOCUMENT'
-      : directInteraction && /\bSTALE_REF:/.test(message)
-        ? 'STALE_REF'
-        : directInteraction && /\bNOT_INTERACTABLE:/.test(message)
-          ? 'NOT_INTERACTABLE'
-          : /\bTARGET_CLOSED:/.test(message)
-            ? 'TARGET_CLOSED'
-            : /\bPAGE_HIDDEN:/.test(message) ||
-                (isRecord(payload) && payload.code === 'PAGE_HIDDEN')
-              ? 'PAGE_HIDDEN'
-              : 'BROWSER_ERROR';
+    const structuredCode =
+      isRecord(payload) &&
+      typeof payload.code === 'string' &&
+      /^[A-Z][A-Z0-9_]{0,63}$/.test(payload.code)
+        ? payload.code
+        : undefined;
+    const code =
+      structuredCode ??
+      (/\bSTALE_DOCUMENT:/.test(message)
+        ? 'STALE_DOCUMENT'
+        : directInteraction && /\bSTALE_REF:/.test(message)
+          ? 'STALE_REF'
+          : directInteraction && /\bNOT_INTERACTABLE:/.test(message)
+            ? 'NOT_INTERACTABLE'
+            : /\bTARGET_CLOSED:/.test(message)
+              ? 'TARGET_CLOSED'
+              : /\bPAGE_HIDDEN:/.test(message) ||
+                  (isRecord(payload) && payload.code === 'PAGE_HIDDEN')
+                ? 'PAGE_HIDDEN'
+                : 'BROWSER_ERROR');
     let details: Record<string, unknown> | undefined =
       isRecord(payload) && payload.pageVisibility
         ? {

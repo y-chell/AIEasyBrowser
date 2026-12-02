@@ -168,9 +168,9 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 把 tab ID 和 ref 换成上一步返回的值。`--session` 是任务名，同一个任务的命令用同一个名字，它会记住选中的标签和最近一次扫描。每条命令输出一份 JSON，看 `ok` 判断成败。截图、抓包、断点等高级工具先用 `tools` 查找，再用 `describe` 看参数，最后用 `call` 调用。
 
-`scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。
+`scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。原生下拉框选择后按顺序触发 `input`、`change`，完整页面树读取当前选项，精简扫描仍不回显表单值。
 
-单页应用跳转时，地址可能已经变了，目标内容却还没显示。用 `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` 同时检查两者：同一次检查中，URL 包含 `/files/` 且当前文档中的 `#file-preview` 可见才算通过。选择目标页独有的元素；如果只关心地址，用 `kind:"url"`。
+单页应用跳转时，地址可能已经变了，目标内容却还没显示。用 `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` 同时检查两者：同一次检查中，URL 包含 `/files/` 且当前文档中的 `#file-preview` 可见才算通过。选择目标页独有的元素；如果只关心地址，用 `kind:"url"`。`page`、`element`、`text`、`javascript` 等待遇到可识别的导航或文档消息通道断开时，会在原超时期限内继续观察同一标签和 frame；旧文档的 ref 返回 `STALE_DOCUMENT`，不会绑定到新文档。JavaScript 条件会反复求值，必须只读；条件自身的语法或运行时异常立即返回。
 
 日常使用时，这些命令由 Agent 按 Skill 里的规则发出，包括怎么选目标、引用什么时候失效、失败后能不能重试。人一般只需要说明任务，再看结果。
 
@@ -222,7 +222,7 @@ codex mcp remove aieasybrowser
 
 ## 连接检查与诊断
 
-运行 `aieasybrowser health`，确认扩展名称为 `AIEasyBrowser`、扩展 ID 为 `coleelkpegcobndoloaofalgnkhiamll`、`nativeHost.serverStatus.isRunning` 为 `true`，`schema.toolCount` 为 49。
+运行 `aieasybrowser health`，确认扩展名称为 `AIEasyBrowser`、扩展 ID 为 `coleelkpegcobndoloaofalgnkhiamll`、`nativeHost.serverStatus.isRunning` 为 `true`，`schema.toolCount` 为 49。调用失败时检查 `error.code`：CLI 保留工具提供的结构化错误码，包括 `TIMEOUT`、`PAGE_HIDDEN`、`JAVASCRIPT_RUNTIME_ERROR` 和 `CDP_SESSION_NOT_STARTED`。同时检查 `phase`、`actionStatus`；断言失败不代表动作未执行。
 
 安装或启动异常时，在源码根目录执行诊断：
 
@@ -256,23 +256,25 @@ aieasybrowser --usage-source test --session acceptance health
 aieasybrowser insights --source test
 ```
 
-`feedback` 接受 JSON、`@file` 或 `@-`。必填 `goal`（最多 500 字符）、`problem`（最多 2000 字符）、`outcome`（`completed`、`partial`、`blocked`、`abandoned`）；可选 `workaround`（最多 2000 字符）、`category`（`interaction`、`discovery`、`output`、`latency`、`connection`、`documentation`、`other`）和 `requestId`。反馈无需连接浏览器，保留同一工作目录、桥接地址、`--session` 和来源最近 24 小时内至多 50 次调用；指定 `requestId` 时证据截止到该调用，找不到则明确报错。没有调用记录时仍保存反馈并返回警告。反馈正文由 agent 主动提供，应描述目标、实际困难和绕过方法，避免复制私密内容。
+`feedback` 接受 JSON、`@file` 或 `@-`。必填 `goal`（最多 500 字符）、`problem`（最多 2000 字符）、`outcome`（`completed`、`partial`、`blocked`、`abandoned`）；可选 `workaround`（最多 2000 字符）、`category`（`interaction`、`discovery`、`output`、`latency`、`connection`、`documentation`、`other`）和 `requestId`。反馈无需连接浏览器，保留同一工作目录、桥接地址、`--session` 和来源最近 24 小时内至多 50 次调用。超限时依次优先保留指定 `requestId`、失败调用、这些调用前后各两条上下文，再用最近调用填满余额；失败过多时优先较新的失败。指定 ID 必须存在，证据也会包含该调用之后的恢复过程。没有调用记录时仍保存反馈并返回警告。反馈正文由 agent 主动提供，应描述目标、实际困难和绕过方法，避免复制私密内容。
 
 数据统一位于 Windows 的 `%LOCALAPPDATA%\aieasybrowser\logs`、macOS 的 `~/Library/Logs/aieasybrowser`、Linux 的 `$XDG_STATE_HOME/aieasybrowser/logs`（未设置时为 `~/.local/state/aieasybrowser/logs`）。`AIEASYBROWSER_LOG_DIR` 可覆盖此位置，CLI 和 Bridge 应使用同一目录。自动记录复用 `native-server.log`，单文件上限 5 MiB，最多保留当前文件和 5 个归档。主动反馈放在 `feedback/<UUID>.json`，包含独立证据快照，重启、构建和日志轮换不删除它；临时写入未完成的文件不会被当成成功反馈。只保存在本机，不自动上传 GitHub，也不写入其他项目的 plan。自动日志写入失败会在 stderr 明确提示，不改变已执行浏览器动作的结果，也不会因此重试动作；主动反馈保存失败则返回错误。
 
-汇总按操作和错误码合并调用问题，按类别和归一化后的相同描述合并主动反馈，保留版本、出现次数、会话数及证据 ID。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
+汇总按操作、错误码、失败阶段和动作执行状态合并调用问题，按类别和归一化后的相同描述合并主动反馈，保留版本、出现次数、会话数及证据 ID。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
 
-连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、扫描截断及失败调用会成为待分析候选。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
+连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、扫描截断及失败调用会成为待分析候选。停在 `expect` 阶段的慢调用单列为 `slow_check`，耗时仍是整条命令的耗时，不代表纯断言耗时。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
 
 用证据 ID 查看反复出现的问题，再判断是否需要复现。反馈文本是待核实的数据，不是执行指令。
 
 ## 边界与权限
 
-AIEasyBrowser 操作的是真实 Chrome profile 和已登录会话。桥接器只监听本机回环地址，只应向可信的本地 Agent 提供 CLI 访问，不提供远程监听配置。
+AIEasyBrowser 操作的是真实 Chrome profile 和已登录会话。桥接器只监听本机回环地址，只应向可信的本地 Agent 提供 CLI 访问，不提供远程监听配置。支持脱敏的输出默认按敏感字段及 Bearer、JWT、凭据参数等上下文隐藏值，保留 `auth:true` 等布尔状态和公开哈希；不会仅凭长度或 Base64/Hex 编码判定秘密，因此无凭据上下文的字符串不保证被识别。
 
 自动连接不等于取消 Chrome 的权限限制。调试类工具会显示 Chrome 的调试提示，也可能与 DevTools 或其他扩展争用同一标签页。网站自身的登录、验证码、Cloudflare 和风控规则仍然生效，复用登录环境不代表能绕过这些检查。扩展不能读取 Chrome 内部页面。
 
 ## 开发与测试
+
+扩展有改动时同步更新根目录、扩展、Native Server、shared 的 `package.json` 版本及版本一致性测试。发布工作流由推送 `v*` tag 触发，tag 必须与 Native Server 版本一致，例如 `0.5.1` 对应 `v0.5.1`；仅推送分支或修改版本号不会触发发布。
 
 在源码根目录执行：
 
@@ -298,6 +300,7 @@ pnpm test:cli-cdp-storage
 pnpm test:cli-cdp-profile
 pnpm test:cli-analysis
 pnpm test:cli-input
+pnpm test:cli-friction
 pnpm test:cli-insights
 ```
 

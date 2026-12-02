@@ -144,6 +144,68 @@ async function selectedScan(session = 'task') {
 }
 
 describe('combined input, expectation and optional view', () => {
+  test.each(['CDP_SESSION_NOT_STARTED', 'SCRIPT_GONE', 'INVALID_ARGUMENT'])(
+    'preserves structured tool diagnostic %s through the CLI and log',
+    async (code) => {
+      await run({ command: 'use', tabId: 7 });
+      send.mockResolvedValueOnce(success({ success: false, code, error: `${code}: fixture` }));
+      const result = await run({
+        command: 'call',
+        tool: 'chrome_cdp_scripts',
+        args: { action: 'list' },
+      });
+      expect(result).toMatchObject({ ok: false, error: { code }, phase: 'call' });
+      expect(readLogRecords()).toContainEqual(
+        expect.objectContaining({ event: 'command.failed', code }),
+      );
+    },
+  );
+  test.each(['bad code', '', 'x'.repeat(65)])(
+    'rejects malformed structured error code %j',
+    async (code) => {
+      await run({ command: 'use', tabId: 7 });
+      send.mockResolvedValueOnce(success({ success: false, code, error: 'fixture failure' }));
+      expect(
+        await run({ command: 'call', tool: 'chrome_cdp_scripts', args: { action: 'list' } }),
+      ).toMatchObject({ error: { code: 'BROWSER_ERROR' } });
+    },
+  );
+  test('retains completed actions when their assertion times out', async () => {
+    const ref = await selectedScan();
+    send
+      .mockResolvedValueOnce(success({ success: true }))
+      .mockResolvedValueOnce(
+        success({ success: false, code: 'TIMEOUT', error: 'condition did not match' }),
+      );
+    expect(
+      await run({
+        command: 'act',
+        actions: [{ op: 'click', ref }],
+        scan: false,
+        expect: { kind: 'text', text: 'Ready' },
+      }),
+    ).toMatchObject({
+      ok: false,
+      phase: 'expect',
+      actionStatus: 'completed',
+      completed: 1,
+      error: { code: 'TIMEOUT' },
+    });
+  });
+  test('a page exception cannot claim an input precondition failure via its text', async () => {
+    await run({ command: 'use', tabId: 7 });
+    send.mockResolvedValueOnce(
+      success({
+        success: false,
+        code: 'JAVASCRIPT_RUNTIME_ERROR',
+        error: { kind: 'runtime_error', message: 'TARGET_CLOSED: page-generated exception' },
+      }),
+    );
+    expect(await run({ command: 'eval', code: 'sideEffect(); throw new Error()' })).toMatchObject({
+      error: { code: 'JAVASCRIPT_RUNTIME_ERROR' },
+      actionStatus: 'unknown',
+    });
+  });
   test('preserves a failed single CDP command timestamp without claiming it was not sent', async () => {
     await selectedScan();
     const timing = {

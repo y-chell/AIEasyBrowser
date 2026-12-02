@@ -10,6 +10,7 @@ export interface ToolExecutor {
 
 export const createErrorResponse = (
   message: string = 'Unknown error, please try again',
+  code = message.match(/(?:^|: )([A-Z][A-Z0-9_]{0,63}):/)?.[1],
 ): ToolResult => {
   return {
     content: [
@@ -19,6 +20,7 @@ export const createErrorResponse = (
       },
     ],
     isError: true,
+    ...(code ? { structuredContent: { success: false, code, error: message } } : {}),
   };
 };
 

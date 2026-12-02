@@ -166,9 +166,9 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 Replace the tab ID and ref with the values the previous step returned. `--session` names the task: keep the same name for one task and it remembers the selected tab and the latest scan. Each command prints one JSON object; check `ok`. Advanced tools such as screenshots, network capture, and breakpoints are found with `tools`, described with `describe`, and run with `call`.
 
-`scan` can report non-standard controls as `kind:"clickable"`. If several items in a list have the same button label, use the item title in `context`, when available, to tell them apart. For rich text, `fill` replaces multiline `contenteditable` text without a separate click or clear. Check the character count, save indicator, or reopened content to verify the app accepted the edit.
+`scan` can report non-standard controls as `kind:"clickable"`. If several items in a list have the same button label, use the item title in `context`, when available, to tell them apart. For rich text, `fill` replaces multiline `contenteditable` text without a separate click or clear. Check the character count, save indicator, or reopened content to verify the app accepted the edit. Native select changes emit `input` before `change`; the full page tree reads the current option, while compact scans still omit form values.
 
-In a single-page app the URL can change before the destination renders. Use `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` to check both: the URL must contain `/files/` and `#file-preview` must be visible in the same document sample. Choose an element unique to the destination; use `kind:"url"` if only the address matters.
+In a single-page app the URL can change before the destination renders. Use `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` to check both: the URL must contain `/files/` and `#file-preview` must be visible in the same document sample. Choose an element unique to the destination; use `kind:"url"` if only the address matters. When a recognized navigation or document-channel disconnect interrupts a `page`, `element`, `text`, or `javascript` wait, observation continues in the same tab and frame within the original deadline. Refs from the old document fail with `STALE_DOCUMENT` instead of rebinding. JavaScript predicates run repeatedly and must be read-only; their own syntax and runtime errors fail immediately.
 
 In daily use the agent issues these commands following the rules in the Skill: how to choose targets, when references expire, and when a failure may be retried. You describe the task and check the result.
 
@@ -220,7 +220,7 @@ codex mcp remove aieasybrowser
 
 ## Health check and diagnostics
 
-Run `aieasybrowser health` and confirm the extension name is `AIEasyBrowser`, the extension ID is `coleelkpegcobndoloaofalgnkhiamll`, `nativeHost.serverStatus.isRunning` is `true`, and `schema.toolCount` is 49.
+Run `aieasybrowser health` and confirm the extension name is `AIEasyBrowser`, the extension ID is `coleelkpegcobndoloaofalgnkhiamll`, `nativeHost.serverStatus.isRunning` is `true`, and `schema.toolCount` is 49. For failed calls, inspect `error.code`: the CLI preserves structured tool codes such as `TIMEOUT`, `PAGE_HIDDEN`, `JAVASCRIPT_RUNTIME_ERROR`, and `CDP_SESSION_NOT_STARTED`. Also inspect `phase` and `actionStatus`; a failed assertion does not mean the action did not run.
 
 If installation or startup fails, run the diagnostics from the repository root:
 
@@ -245,21 +245,23 @@ aieasybrowser --usage-source test --session acceptance health
 aieasybrowser insights --source test
 ```
 
-The skill asks agents to leave one short feedback record after repeated attempts, an unexpected workaround, a blocked task, or abandonment, including tasks that eventually succeed in another repository. `feedback` works offline and accepts JSON, `@file`, or `@-`. Required: `goal` (500 characters), `problem` (2000), `outcome` (`completed`, `partial`, `blocked`, `abandoned`). Optional: `workaround` (2000), `category` (`interaction`, `discovery`, `output`, `latency`, `connection`, `documentation`, `other`), and `requestId`. Keep the same working directory, bridge endpoint, session and usage source. Up to 50 matching calls from the last 24 hours are snapshotted; an explicit request ID ends the snapshot at that call and must exist. Missing evidence is reported without discarding otherwise valid feedback. Agents should describe observed difficulties without copying private content.
+The skill asks agents to leave one short feedback record after repeated attempts, an unexpected workaround, a blocked task, or abandonment, including tasks that eventually succeed in another repository. `feedback` works offline and accepts JSON, `@file`, or `@-`. Required: `goal` (500 characters), `problem` (2000), `outcome` (`completed`, `partial`, `blocked`, `abandoned`). Optional: `workaround` (2000), `category` (`interaction`, `discovery`, `output`, `latency`, `connection`, `documentation`, `other`), and `requestId`. Keep the same working directory, bridge endpoint, session and usage source. Up to 50 matching calls from the last 24 hours are snapshotted. When over budget, the requested call comes first, then failures (newest first), up to two calls before and after those anchors, and recent calls filling the remaining space. An explicit request ID must exist; evidence can include later recovery. Missing evidence is reported without discarding otherwise valid feedback. Agents should describe observed difficulties without copying private content.
 
 Storage uses `%LOCALAPPDATA%/aieasybrowser/logs` on Windows, `~/Library/Logs/aieasybrowser` on macOS, and `$XDG_STATE_HOME/aieasybrowser/logs` (or `~/.local/state/aieasybrowser/logs`) on Linux. `AIEASYBROWSER_LOG_DIR` overrides it; use the same directory for CLI and Bridge. Automatic metadata uses the existing `native-server.log`, capped at 5 MiB per file with five archives. `feedback/<UUID>.json` preserves feedback and call metadata independently of log rotation, builds, and restarts. Unfinished temporary writes are not treated as saved feedback. Nothing is automatically uploaded or written to another project's plan.
 
-`insights` defaults to seven days of live usage and 20 finding/feedback groups (`--days 1..365`, `--limit 1..200`, `--source live|test|all`). It groups failures by operation/code and feedback by category/normalized identical problem text, retaining versions, counts, session counts and evidence IDs. Summaries show totals and truncation, with at most five notes per feedback group; use ID-based inspection for details. More than 2000 feedback files causes an explicit limit error; archive reviewed feedback before summarizing. Built-in tests are isolated or labeled `test`; custom scripts must set `AIEASYBROWSER_USAGE_SOURCE=test` or `--usage-source test`.
+`insights` defaults to seven days of live usage and 20 finding/feedback groups (`--days 1..365`, `--limit 1..200`, `--source live|test|all`). It groups failures by operation, code, phase and action status, and feedback by category/normalized identical problem text, retaining versions, counts, session counts and evidence IDs. Summaries show totals and truncation, with at most five notes per feedback group; use ID-based inspection for details. More than 2000 feedback files causes an explicit limit error; archive reviewed feedback before summarizing. Built-in tests are isolated or labeled `test`; custom scripts must set `AIEASYBROWSER_USAGE_SOURCE=test` or `--usage-source test`.
 
-Three consecutive successful scans/views, scan truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
+Three consecutive successful scans/views, scan truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. Slow commands that stop in the `expect` phase are listed as `slow_check`; their duration still covers the whole command, not just the check. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
 
 ## Security and permissions
 
-AIEasyBrowser controls a real Chrome profile and its logged-in sessions. The bridge listens on loopback only; give CLI access only to trusted local agents. There is no remote listening option.
+AIEasyBrowser controls a real Chrome profile and its logged-in sessions. The bridge listens on loopback only; give CLI access only to trusted local agents. There is no remote listening option. Outputs that support sanitization redact values by sensitive keys and credential context such as Bearer, JWT, and credential parameters, while preserving boolean state such as `auth:true` and public hashes. Length or Base64/Hex encoding alone is not treated as evidence of a secret, so opaque strings without credential context are not guaranteed to be recognized.
 
 Connecting automatically does not lift Chrome's permission boundaries. Debugging tools show Chrome's debugging banner and may compete with DevTools or other extensions for the same tab. A site's own login, CAPTCHA, Cloudflare, and risk checks still apply; reusing an existing profile is not a promise to bypass them. The extension cannot read Chrome's internal pages.
 
 ## Development and tests
+
+When changing the extension, update the root, extension, Native Server, and shared package versions together with the version consistency test. Publishing is triggered by pushing a `v*` tag that matches the Native Server version, for example `v0.5.1` for `0.5.1`; a branch push or version change alone does not trigger a release.
 
 From the repository root:
 
@@ -285,6 +287,7 @@ pnpm test:cli-cdp-storage
 pnpm test:cli-cdp-profile
 pnpm test:cli-analysis
 pnpm test:cli-input
+pnpm test:cli-friction
 pnpm test:cli-insights
 ```
 

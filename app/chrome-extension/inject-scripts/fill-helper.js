@@ -300,7 +300,8 @@ if (window.__FILL_HELPER_INITIALIZED__) {
           };
         }
 
-        // Trigger change event
+        // Reactive selects may bind their model to input before committing on change.
+        element.dispatchEvent(new Event('input', { bubbles: true }));
         element.dispatchEvent(new Event('change', { bubbles: true }));
       } else {
         // For input and textarea elements

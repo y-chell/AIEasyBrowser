@@ -36,6 +36,12 @@
       top: 4px;
       width: 270px;
     }
+    #version-form {
+      position: absolute;
+      left: 750px;
+      top: 4px;
+      width: 200px;
+    }
   </style>
   <button id="button">Count</button>
   <canvas id="canvas" width="160" height="100"></canvas>
@@ -44,10 +50,31 @@
     <div id="draft-body" contenteditable="true">Old draft</div>
     <div id="locked-body" contenteditable="true" aria-readonly="true">Read only</div>
   </section>
+  <section id="version-form" hidden>
+    <label for="version">Version</label>
+    <select id="version">
+      <option value="" selected>Choose version</option>
+      <option value="next">Next version</option>
+    </select>
+    <select id="build" aria-label="Build" disabled>
+      <option value="">Choose build</option>
+      <option value="ready">Ready build</option>
+    </select>
+    <output id="selection-status">Not selected</output>
+  </section>
   <script>
     const depth = Number(new URLSearchParams(location.search).get('depth') || 0);
     if (depth === 0) {
       document.querySelector('#draft').hidden = false;
+      document.querySelector('#version-form').hidden = false;
+      document.querySelector('#version').addEventListener('input', (event) => {
+        window.versionModel = event.target.value;
+        document.querySelector('#build').disabled = window.versionModel !== 'next';
+      });
+      document.querySelector('#version').addEventListener('change', () => {
+        document.querySelector('#selection-status').textContent =
+          window.versionModel || 'Not selected';
+      });
       document.querySelector('#draft-body').addEventListener('input', (event) => {
         // Chromium represents a blank paragraph as <div><br></div>; innerText adds a layout newline.
         window.savedLines = Array.from(event.currentTarget.childNodes, (node) => node.textContent);

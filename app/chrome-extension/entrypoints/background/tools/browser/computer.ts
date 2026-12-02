@@ -387,19 +387,18 @@ class ComputerTool extends BaseBrowserToolExecutor {
       params.network === true || !!urlPattern || !!method || hasStatusCondition;
 
     const waitFailure = (message: string, response: any): ToolResult => {
+      const code = response?.code || (response?.reason === 'timeout' ? 'TIMEOUT' : undefined);
       const elementHint =
         response?.elementState?.exists && response.elementState.visible === false
           ? `Element remains in the DOM but is not visible (${response.elementState.hiddenReason || 'hidden'})`
           : undefined;
-      const detail = [response?.code, message, elementHint, response?.guidance]
-        .filter(Boolean)
-        .join(': ');
+      const detail = [code, message, elementHint, response?.guidance].filter(Boolean).join(': ');
       return {
         ...createErrorResponse(detail),
         structuredContent: {
           success: false,
           error: detail,
-          code: response?.code,
+          code,
           reason: response?.reason,
           pageVisibility: response?.pageVisibility,
           elementState: response?.elementState,

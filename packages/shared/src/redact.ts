@@ -35,11 +35,6 @@ export function redactInlineSecrets(text: string): { text: string; redacted: boo
     (_m, key) => `${key}=<redacted>`,
   );
 
-  // 6. 内嵌的 Base64 数据（在混合内容中）
-  replace(/\b[A-Za-z0-9+/]{40,}={0,2}\b/g, '<redacted_base64>');
-
-  // 7. 内嵌的长 Hex 字符串（可能是 API key、hash 等）
-  replace(/\b[a-f0-9]{40,}\b/gi, '<redacted_hex>');
-
+  // Encoding and length alone cannot distinguish public hashes from credentials.
   return { text: out, redacted };
 }

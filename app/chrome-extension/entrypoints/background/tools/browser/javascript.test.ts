@@ -131,6 +131,46 @@ function errorText(result: any): string {
 const run = (args: Record<string, unknown>, context: any = A) =>
   javascriptTool.execute({ tabId: 7, code: 'return 1', ...args } as any, context);
 
+describe('machine-readable execution failures', () => {
+  test.each([
+    ['syntax_error', 'SyntaxError', 'JAVASCRIPT_SYNTAX_ERROR'],
+    ['runtime_error', 'Error', 'JAVASCRIPT_RUNTIME_ERROR'],
+  ])('keeps %s separate from target diagnostics', async (kind, className, code) => {
+    vi.mocked(cdpSessionManager.sendCommand).mockResolvedValueOnce({
+      exceptionDetails: {
+        text: 'Uncaught',
+        exception: { className, description: `${className}: TARGET_CLOSED: page exception` },
+      },
+    });
+    const result = await run({});
+    expect(result.structuredContent).toMatchObject({ success: false, code, error: { kind } });
+  });
+  test.each([
+    ['Debugger is already attached', 'DEBUGGER_CONFLICT'],
+    ['Connection lost', 'CDP_ERROR'],
+  ])('classifies engine failure %s', async (message, code) => {
+    vi.mocked(cdpSessionManager.sendCommand).mockRejectedValueOnce(new Error(message));
+    expect((await run({})).structuredContent).toMatchObject({ success: false, code });
+  });
+  test('reports a target error without flattening it into generic browser failure', async () => {
+    expect((await run({ sessionId: 'missing' }, {})).structuredContent).toMatchObject({
+      success: false,
+      code: 'CDP_SESSION_NOT_STARTED',
+      error: { kind: 'target_error' },
+    });
+  });
+  test('preserves a real engine timeout', async () => {
+    const error = new Error('evaluation deadline exceeded');
+    error.name = 'TimeoutError';
+    vi.mocked(cdpSessionManager.sendCommand).mockRejectedValueOnce(error);
+    expect((await run({})).structuredContent).toMatchObject({
+      success: false,
+      code: 'TIMEOUT',
+      error: { kind: 'timeout' },
+    });
+  });
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
   clearCdpSessionsForTest();

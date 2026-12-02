@@ -54,12 +54,7 @@ type ExecutionEngine = 'cdp';
 type World = 'MAIN' | 'ISOLATED';
 
 type ErrorKind =
-  | 'debugger_conflict'
-  | 'timeout'
-  | 'syntax_error'
-  | 'runtime_error'
-  | 'cdp_error'
-  | 'target_error';
+  'debugger_conflict' | 'timeout' | 'syntax_error' | 'runtime_error' | 'cdp_error' | 'target_error';
 
 interface JavaScriptToolParams {
   code: string;
@@ -607,9 +602,20 @@ class JavaScriptTool extends BaseBrowserToolExecutor {
       metrics: { elapsedMs: Math.round(performance.now() - startTime) },
     };
 
+    const code =
+      result.error.kind === 'target_error'
+        ? result.error.message.match(/^([A-Z][A-Z0-9_]+):/)?.[1]
+        : {
+            timeout: 'TIMEOUT',
+            debugger_conflict: 'DEBUGGER_CONFLICT',
+            syntax_error: 'JAVASCRIPT_SYNTAX_ERROR',
+            runtime_error: 'JAVASCRIPT_RUNTIME_ERROR',
+            cdp_error: 'CDP_ERROR',
+          }[result.error.kind];
     return {
       content: [{ type: 'text', text: JSON.stringify(payload) }],
       isError: true,
+      structuredContent: { ...payload, code: code || 'BROWSER_ERROR' },
     };
   }
 }

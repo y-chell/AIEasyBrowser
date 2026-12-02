@@ -194,6 +194,7 @@ function fixture() {
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     WeakRef,
     CSS: { escape: (value: string) => value },
+    performance,
     chrome: {
       runtime: { onMessage: { addListener: (callback: typeof listener) => (listener = callback) } },
     },
@@ -224,6 +225,32 @@ function ids(result: any): string[] {
 }
 
 describe('compact scan discovery before truncation', () => {
+  test.each([0, 1, -1])(
+    'reads the live select option at index %s instead of the default attribute',
+    (selectedIndex) => {
+      const p = fixture();
+      const select = p.element('select', 'version');
+      const placeholder = p.element('option', 'placeholder');
+      placeholder.textContent = 'Choose version';
+      placeholder.attrs.selected = '';
+      const next = p.element('option', 'next');
+      next.textContent = 'Next version';
+      select.append(placeholder, next);
+      Object.assign(select, { options: [placeholder, next], selectedIndex });
+      p.document.body.append(select);
+      const tree = (p.window as any).__generateAccessibilityTree('interactive');
+      const line = tree.pageContent
+        .split('\n')
+        .find((line: string) => line.includes('id="version"'));
+      expect(line).toBeDefined();
+      if (selectedIndex >= 0) {
+        expect(line).toContain(`"${[placeholder, next][selectedIndex].textContent}"`);
+      } else {
+        expect(line).not.toContain(placeholder.textContent);
+      }
+      expect(p.scan().elements.find((item: any) => item.attrs.id === 'version').text).toBe('');
+    },
+  );
   test('keeps short personal and ARIA statuses ahead of headings, with distinct sources', () => {
     const p = fixture();
     for (let i = 0; i < 14; i++) p.document.body.append(p.element('h2', `heading-${i}`));

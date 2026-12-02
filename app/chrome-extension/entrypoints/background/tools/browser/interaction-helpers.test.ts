@@ -149,6 +149,38 @@ describe('injected interaction preconditions', () => {
     expect(fixture.target.value).toBe('new');
     expect(fixture.target.events).toContain('change');
   });
+  test.each(['next', 'Next version'])(
+    'updates an input-bound select model using %s',
+    async (value) => {
+      const f = helper('fill');
+      Object.assign(f.target, {
+        tagName: 'SELECT',
+        options: [{ value: 'next', text: 'Next version' }],
+      });
+      let model = 'unchanged';
+      let committed: string | undefined;
+      const dispatch = f.target.dispatchEvent.bind(f.target);
+      f.target.dispatchEvent = (event) => {
+        if (event.type === 'input') model = f.target.value;
+        if (event.type === 'change') committed = model;
+        return dispatch(event);
+      };
+      expect((await f.request({ ref: 'ref_1', value })).success).toBe(true);
+      expect(f.target.value).toBe('next');
+      expect(committed).toBe('next');
+      expect(f.target.events).toEqual(['input', 'change']);
+    },
+  );
+  test('an unmatched select option does not mutate the value or emit input', async () => {
+    const f = helper('fill');
+    Object.assign(f.target, {
+      tagName: 'SELECT',
+      options: [{ value: 'next', text: 'Next version' }],
+    });
+    expect((await f.request({ ref: 'ref_1', value: 'missing' })).error).toContain('No option');
+    expect(f.target.value).toBe('unchanged');
+    expect(f.target.events).toEqual([]);
+  });
   test('hit-tests the visible part of a tall editable host', async () => {
     const f = helper('fill');
     Object.assign(f.target, { tagName: 'DIV', isContentEditable: true });

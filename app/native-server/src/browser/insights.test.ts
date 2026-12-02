@@ -167,6 +167,51 @@ describe('automatic CLI usage metadata', () => {
 });
 
 describe('usage investigation candidates', () => {
+  test('separates action failures from completed actions with failed checks and scan failures', () => {
+    const records = [
+      row({
+        tool: 'act',
+        ok: false,
+        code: 'TIMEOUT',
+        phase: 'action',
+        actionStatus: 'unknown',
+        durationMs: 6000,
+      }),
+      row({
+        tool: 'act',
+        ok: false,
+        code: 'TIMEOUT',
+        phase: 'expect',
+        actionStatus: 'completed',
+        durationMs: 59000,
+      }),
+      row({
+        tool: 'act',
+        ok: false,
+        code: 'TIMEOUT',
+        phase: 'scan',
+        actionStatus: 'completed',
+        durationMs: 20,
+      }),
+    ];
+    const report = summarizeUsage(records);
+    expect(report.findings.filter((item) => item.kind === 'command_failed')).toHaveLength(3);
+    expect(report.findings).toContainEqual(
+      expect.objectContaining({
+        kind: 'slow_check',
+        operation: 'act',
+        phase: 'expect',
+        calls: 1,
+        durationMs: 59000,
+      }),
+    );
+    expect(report.findings.filter((item) => item.kind === 'slow_command')).toEqual([
+      expect.objectContaining({ phase: 'action', calls: 1, durationMs: 6000 }),
+    ]);
+    append(...records);
+    const rendered = renderInsights(collectInsights({ days: 7, source: 'live' }, now));
+    expect(rendered).toContain('phase=expect / actionStatus=completed');
+  });
   test('counts each completion once, groups failures, flags successful repetition and skips ordinary wait latency', () => {
     const failed = row({ ok: false, code: 'STALE_REF', tool: 'act', durationMs: 6000 });
     const records = [
@@ -218,18 +263,18 @@ describe('usage investigation candidates', () => {
 });
 
 describe('durable local agent feedback', () => {
-  test('saves scoped evidence ending at a requested call and preserves it after rotation', () => {
+  test('saves scoped evidence around a requested call and preserves it after rotation', () => {
     const first = row({ ok: false, code: 'PAGE_HIDDEN' });
     const later = row({ ts: '2026-11-29T07:01:00.000Z' });
     append(first, later, row({ source: 'test' }), row({ ...usageScope('other', 'endpoint') }));
     const saved = saveFeedback({ ...feedback, requestId: first.requestId }, scope, 'live', now);
-    expect(saved.evidenceCount).toBe(1);
+    expect(saved.evidenceCount).toBe(2);
     fs.unlinkSync(getLogFilePath());
     const persisted = readFeedback(saved.id).records[0];
-    expect(persisted.evidence).toEqual([first]);
+    expect(persisted.evidence).toEqual([first, later]);
     const report = collectInsights({ days: 7, source: 'live' }, now);
     expect(report.calls).toBe(0);
-    expect(report.feedback[0].evidenceCount).toBe(1);
+    expect(report.feedback[0].evidenceCount).toBe(2);
     expect(report.feedback[0]).not.toHaveProperty('evidence');
     expect(renderInsights(report)).toContain(saved.id);
   });
@@ -247,7 +292,9 @@ describe('durable local agent feedback', () => {
     );
     const saved = saveFeedback(feedback, scope, 'live', now);
     expect(saved.evidenceCount).toBe(50);
-    expect(saved.warnings).toContain('Evidence limited to the last 50 calls');
+    expect(saved.warnings).toContain(
+      'Evidence limited to 50 calls, prioritizing the requested call, failures and nearby context',
+    );
     saveFeedback({ ...feedback, problem: 'needed   another scan' }, scope, 'live', now);
     saveFeedback(feedback, scope, 'test', now);
     const report = collectInsights({ days: 7, source: 'live' }, now);
@@ -256,6 +303,44 @@ describe('durable local agent feedback', () => {
     expect(report.feedbackGroups[0].occurrences).toBe(2);
     expect(collectInsights({ days: 7, source: 'all' }, now).calls).toBe(56);
     expect(collectInsights({ days: 7, source: 'live', session: 'unmatched' }, now).calls).toBe(0);
+  });
+  test('keeps early failures and their surrounding calls when a long task ends successfully', () => {
+    const records = Array.from({ length: 153 }, (_, i) =>
+      row({
+        ts: new Date(Date.parse('2026-11-29T07:00:00Z') + i * 1000).toISOString(),
+        ok: i !== 4 && i !== 60,
+      }),
+    );
+    append(...records);
+    const saved = readFeedback(saveFeedback(feedback, scope, 'live', now).id).records[0];
+    expect(saved.evidence).toHaveLength(50);
+    expect(saved.evidenceMatched).toBe(153);
+    for (const index of [2, 3, 4, 5, 6, 58, 59, 60, 61, 62, 152])
+      expect(saved.evidence).toContainEqual(records[index]);
+    expect(saved.evidence.map((r) => r.ts)).toEqual(saved.evidence.map((r) => r.ts).sort());
+  });
+  test('pins a requested successful call even when more than 50 failures compete for space', () => {
+    const records = Array.from({ length: 70 }, (_, i) => row({ ok: i === 0 }));
+    append(...records);
+    const saved = readFeedback(
+      saveFeedback(
+        {
+          ...feedback,
+          requestId: records[0].requestId,
+        },
+        scope,
+        'live',
+        now,
+      ).id,
+    ).records[0];
+    expect(saved.evidence).toEqual([records[0], ...records.slice(-49)]);
+  });
+  test('keeps the most recent calls when there is no failure or requested call', () => {
+    const records = Array.from({ length: 70 }, () => row());
+    append(...records);
+    expect(readFeedback(saveFeedback(feedback, scope, 'live', now).id).records[0].evidence).toEqual(
+      records.slice(-50),
+    );
   });
   test('bounds summary groups and exposes total counts instead of embedding full traces', () => {
     append(row({ ok: false, code: 'TIMEOUT', durationMs: 6000 }));

@@ -89,7 +89,16 @@ interface WaitEvaluation {
 
 class DelegatedWaitError extends Error {
   constructor(readonly result: ToolResult) {
-    super(getFirstText(result) || 'wait_for failed');
+    const payload = parseJsonResult(result);
+    const error = payload?.error;
+    super(
+      (error && typeof error === 'object' && 'message' in error
+        ? String(error.message)
+        : undefined) ||
+        (typeof error === 'string' ? error : undefined) ||
+        getFirstText(result) ||
+        'wait_for failed',
+    );
   }
 }
 
@@ -227,7 +236,62 @@ abstract class WaitToolsBase extends BaseBrowserToolExecutor {
 
   protected async resolveTargetTab(args: WaitForParams): Promise<chrome.tabs.Tab> {
     const explicit = await this.tryGetTab(args.tabId);
+    if (args.tabId !== undefined && !explicit)
+      throw new Error(`TARGET_CLOSED: tab ${args.tabId} is not open`);
     return explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
+  }
+
+  protected async waitAcrossNavigation(
+    args: WaitForParams,
+    tab: chrome.tabs.Tab,
+    executionContext?: BrowserToolExecutionContext,
+  ): Promise<WaitEvaluation> {
+    const startedAt = Date.now();
+    const deadline = startedAt + this.getTimeoutMs(args);
+    for (;;) {
+      throwIfAborted(executionContext?.signal);
+      try {
+        const result = await this.evaluateCondition(
+          { ...args, timeoutMs: Math.max(0, deadline - Date.now()) },
+          tab,
+          executionContext,
+        );
+        return { ...result, tookMs: Date.now() - startedAt };
+      } catch (error) {
+        if (isAbortError(error)) throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        const payload =
+          error instanceof DelegatedWaitError ? parseJsonResult(error.result) : undefined;
+        const engineError = payload?.error as { kind?: string } | undefined;
+        const observation = ['page', 'element', 'text', 'javascript'].includes(args.condition.kind);
+        // Only transport/document loss is retryable. A predicate's own exception
+        // must not be mistaken for navigation, even if its text looks identical.
+        if (
+          !observation ||
+          ['runtime_error', 'syntax_error'].includes(engineError?.kind || '') ||
+          !/(?:\bFRAME_CHANGED:|Frame with ID \d+ was removed|No frame with id \d+|back[- /]forward cache|document (?:was |is )?unloaded|message (?:port|channel) closed)/i.test(
+            message,
+          )
+        )
+          throw error;
+        if (args.condition.kind === 'element' && args.condition.ref)
+          throw new Error(
+            'STALE_DOCUMENT: the wait ref belongs to a document that was replaced; scan again',
+          );
+        try {
+          await chrome.tabs.get(tab.id!);
+        } catch {
+          throw new Error(`TARGET_CLOSED: tab ${tab.id} is not open`);
+        }
+        throwIfAborted(executionContext?.signal);
+        if (Date.now() >= deadline)
+          throw new Error(`TIMEOUT: wait_for timed out during navigation. Last error: ${message}`);
+        await abortableDelay(
+          Math.min(this.getPollIntervalMs(args), deadline - Date.now()),
+          executionContext?.signal,
+        );
+      }
+    }
   }
 
   protected async conditionFailure(
@@ -247,8 +311,8 @@ abstract class WaitToolsBase extends BaseBrowserToolExecutor {
     if (typeof tabId !== 'number' || !message.includes('timed out'))
       return createErrorResponse(message);
     const pageVisibility = await readPageVisibility(tabId, frameId);
-    const code = pageVisibility.hidden === true ? 'PAGE_HIDDEN' : undefined;
-    const guidance = code ? PAGE_HIDDEN_GUIDANCE : undefined;
+    const code = pageVisibility.hidden === true ? 'PAGE_HIDDEN' : 'TIMEOUT';
+    const guidance = code === 'PAGE_HIDDEN' ? PAGE_HIDDEN_GUIDANCE : undefined;
     const detail = [code, message, guidance].filter(Boolean).join(': ');
     return {
       ...createErrorResponse(detail),
@@ -454,10 +518,7 @@ return !!value;
         throwIfAborted(executionContext?.signal);
         const payload = parseJsonResult(executed);
         if (executed.isError || payload?.success !== true) {
-          const error = payload?.error as { message?: string } | undefined;
-          throw new Error(
-            error?.message || getFirstText(executed) || 'JavaScript predicate execution failed',
-          );
+          throw new DelegatedWaitError(executed);
         }
         if (payload.result !== 'true' && payload.result !== 'false') {
           throw new Error('JavaScript predicate returned no boolean result');
@@ -761,7 +822,7 @@ class WaitForTool extends WaitToolsBase {
     try {
       tab = await this.resolveTargetTab(args);
       throwIfAborted(executionContext?.signal);
-      const result = await this.evaluateCondition(args, tab, executionContext);
+      const result = await this.waitAcrossNavigation(args, tab, executionContext);
       return this.createJsonSuccess({
         success: true,
         tool: this.name,
@@ -795,7 +856,7 @@ class AssertTool extends WaitToolsBase {
     try {
       tab = await this.resolveTargetTab(args);
       throwIfAborted(executionContext?.signal);
-      const result = await this.evaluateCondition(args, tab, executionContext);
+      const result = await this.waitAcrossNavigation(args, tab, executionContext);
       return this.createJsonSuccess({
         success: true,
         tool: this.name,

@@ -87,7 +87,7 @@
     const tag = el.tagName.toLowerCase();
     if (tag === 'select') {
       const sel = /** @type {HTMLSelectElement} */ (el);
-      const opt = sel.querySelector('option[selected]') || sel.options[sel.selectedIndex];
+      const opt = sel.options[sel.selectedIndex];
       if (opt && opt.textContent) return opt.textContent.trim();
     }
     const aria = el.getAttribute('aria-label');

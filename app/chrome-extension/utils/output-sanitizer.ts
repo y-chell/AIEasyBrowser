@@ -98,7 +98,7 @@ export function sanitizeAndLimitOutput(
 
 /**
  * 对字符串进行敏感信息脱敏
- * 参考 mcp-tools.js 的脱敏逻辑，增加 Base64/Hex/cookie-query 识别
+ * 按凭据上下文脱敏；公开 hash 和普通编码文本不因长度被拦截
  */
 export function sanitizeText(text: string): { text: string; redacted: boolean } {
   const out = text;
@@ -114,16 +114,6 @@ export function sanitizeText(text: string): { text: string; redacted: boolean } 
     if (looksLikeQueryString(out)) {
       return { text: '[BLOCKED: Cookie/query string data]', redacted: true };
     }
-  }
-
-  // Base64 编码数据检测（20+ 字符的 Base64 字符串）
-  if (/^[A-Za-z0-9+/]{20,}={0,2}$/.test(out)) {
-    return { text: '[BLOCKED: Base64 encoded data]', redacted: true };
-  }
-
-  // Hex credential 检测（32+ 字符的纯十六进制）
-  if (/^[a-f0-9]{32,}$/i.test(out)) {
-    return { text: '[BLOCKED: Hex credential]', redacted: true };
   }
 
   return redactInlineSecrets(out);
@@ -210,7 +200,7 @@ function sanitizeValue(
     const len = Math.min(keys.length, maxObjectKeys);
     for (let i = 0; i < len; i++) {
       const key = keys[i];
-      if (isSensitiveKey(key)) {
+      if (isSensitiveKey(key) && typeof obj[key] !== 'boolean') {
         out[key] = '<redacted>';
         redacted = true;
         continue;

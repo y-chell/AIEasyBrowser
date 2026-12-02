@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createStructuredToolResult } from '@/common/tool-handler';
+import { createErrorResponse, createStructuredToolResult } from '@/common/tool-handler';
 import { javascriptTool } from './javascript';
+import { computerTool } from './computer';
 import { assertTool, waitForTool } from './wait-for';
 
 vi.mock('./computer', () => ({ computerTool: { execute: vi.fn() } }));
@@ -17,6 +18,7 @@ beforeEach(() => {
     },
   });
   vi.mocked(javascriptTool.execute).mockReset();
+  vi.mocked(computerTool.execute).mockReset();
   vi.mocked(javascriptTool.execute).mockImplementation(async ({ code }) => {
     try {
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -35,7 +37,173 @@ beforeEach(() => {
     }
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('observation across document replacement', () => {
+  const condition = { kind: 'page' as const, url: '/ready', selector: '#ready' };
+  const ready = [
+    { frameId: 0, documentId: 'new', result: { urlMatched: true, elementVisible: true } },
+  ];
+  test.each(['Frame with ID 0 was removed.', 'No frame with id 0 in tab 7.'])(
+    'resamples the requested frame after %s',
+    async (message) => {
+      vi.mocked(chrome.scripting.executeScript)
+        .mockRejectedValueOnce(new Error(message))
+        .mockResolvedValueOnce(ready as never);
+      const result = await waitForTool.execute({
+        tabId: 7,
+        frameId: 0,
+        timeoutMs: 500,
+        pollIntervalMs: 50,
+        condition,
+      });
+      expect(result.structuredContent).toMatchObject({ success: true, kind: 'page' });
+      expect(chrome.scripting.executeScript).toHaveBeenCalledTimes(2);
+      expect(chrome.scripting.executeScript).toHaveBeenLastCalledWith(
+        expect.objectContaining({ target: { tabId: 7, frameIds: [0] } }),
+      );
+    },
+  );
+  test.each([
+    'The page keeping the extension port is moved into back/forward cache, so the message channel is closed.',
+    'A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received.',
+  ])('reattaches a text observation after %s', async (message) => {
+    vi.mocked(computerTool.execute)
+      .mockResolvedValueOnce(createErrorResponse(`wait_for failed: ${message}`))
+      .mockResolvedValueOnce(
+        createStructuredToolResult({ success: true, matched: { ref: 'new' } }),
+      );
+    const result = await waitForTool.execute({
+      tabId: 7,
+      frameId: 2,
+      timeoutMs: 500,
+      pollIntervalMs: 50,
+      condition: { kind: 'text', text: 'Ready' },
+    });
+    expect(result.structuredContent).toMatchObject({ success: true, matched: { ref: 'new' } });
+    expect(computerTool.execute).toHaveBeenCalledTimes(2);
+    const second = vi.mocked(computerTool.execute).mock.calls[1][0];
+    expect(second).toMatchObject({ tabId: 7, frameId: 2 });
+    expect(second.timeout).toBeLessThan(500);
+  });
+  test('retries a JavaScript transport failure but preserves the task owner', async () => {
+    vi.mocked(javascriptTool.execute).mockResolvedValueOnce({
+      ...createErrorResponse('FRAME_CHANGED: document replaced'),
+      structuredContent: {
+        success: false,
+        error: { kind: 'target_error', message: 'FRAME_CHANGED: document replaced' },
+      },
+    });
+    const context = { owner: 'cli:fixture' };
+    const result = await waitForTool.execute(
+      {
+        tabId: 7,
+        frameId: 2,
+        timeoutMs: 500,
+        pollIntervalMs: 50,
+        condition: { kind: 'javascript', predicate: 'true' },
+      },
+      context,
+    );
+    expect(result.isError).toBe(false);
+    expect(javascriptTool.execute).toHaveBeenCalledTimes(2);
+    expect(javascriptTool.execute).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tabId: 7, frameId: 2 }),
+      context,
+    );
+  });
+  test('never replays a predicate whose own exception resembles navigation', async () => {
+    vi.mocked(javascriptTool.execute).mockResolvedValue({
+      ...createErrorResponse('Frame with ID 0 was removed.'),
+      structuredContent: {
+        success: false,
+        code: 'JAVASCRIPT_RUNTIME_ERROR',
+        error: { kind: 'runtime_error', message: 'Frame with ID 0 was removed.' },
+      },
+    });
+    const result = await waitForTool.execute({
+      tabId: 7,
+      condition: { kind: 'javascript', predicate: 'sideEffect()' },
+    });
+    expect(result.structuredContent?.code).toBe('JAVASCRIPT_RUNTIME_ERROR');
+    expect(javascriptTool.execute).toHaveBeenCalledOnce();
+  });
+  test.each(['Invalid selector', 'Cannot access contents of url', 'Receiving end does not exist'])(
+    'does not retry a permanent error: %s',
+    async (message) => {
+      vi.mocked(chrome.scripting.executeScript).mockRejectedValue(new Error(message));
+      expect((await waitForTool.execute({ tabId: 7, condition })).isError).toBe(true);
+      expect(chrome.scripting.executeScript).toHaveBeenCalledOnce();
+    },
+  );
+  test('a ref from the departing document is rejected instead of rebound', async () => {
+    vi.mocked(computerTool.execute).mockResolvedValue(
+      createErrorResponse('wait_for failed: Frame with ID 0 was removed.'),
+    );
+    const result = await waitForTool.execute({
+      tabId: 7,
+      condition: { kind: 'element', ref: 'old', state: 'visible' },
+    });
+    expect(result.structuredContent?.code).toBe('STALE_DOCUMENT');
+    expect(computerTool.execute).toHaveBeenCalledOnce();
+  });
+  test.each(['before wait', 'during navigation'])(
+    'reports a closed target %s without selecting another tab',
+    async (when) => {
+      if (when === 'during navigation') {
+        vi.mocked(chrome.tabs.get).mockResolvedValueOnce({ id: 7, windowId: 1 } as chrome.tabs.Tab);
+      }
+      vi.mocked(chrome.tabs.get).mockRejectedValue(new Error('No tab with id: 7'));
+      vi.mocked(chrome.scripting.executeScript).mockRejectedValue(
+        new Error('Frame with ID 0 was removed.'),
+      );
+      const result = await waitForTool.execute({ tabId: 7, condition });
+      expect(result.structuredContent?.code).toBe('TARGET_CLOSED');
+      expect(chrome.scripting.executeScript).toHaveBeenCalledTimes(when === 'before wait' ? 0 : 1);
+    },
+  );
+  test('keeps the original deadline when navigation repeatedly interrupts the observation', async () => {
+    vi.useFakeTimers();
+    vi.mocked(computerTool.execute).mockResolvedValue(
+      createErrorResponse('Frame with ID 0 was removed.'),
+    );
+    const started = Date.now();
+    const pending = waitForTool.execute({
+      tabId: 7,
+      timeoutMs: 120,
+      pollIntervalMs: 50,
+      condition: { kind: 'text', text: 'Ready' },
+    });
+    await vi.advanceTimersByTimeAsync(120);
+    const result = await pending;
+    expect(result.structuredContent?.code).toBe('TIMEOUT');
+    expect(Date.now() - started).toBe(120);
+    expect(computerTool.execute).toHaveBeenCalledTimes(4);
+  });
+  test('cancellation while waiting for the new document stops further attempts', async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    vi.mocked(computerTool.execute).mockResolvedValue(
+      createErrorResponse('Frame with ID 0 was removed.'),
+    );
+    const pending = waitForTool
+      .execute(
+        {
+          tabId: 7,
+          condition: { kind: 'text', text: 'Ready' },
+        },
+        { signal: controller.signal },
+      )
+      .catch((error) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    expect(await pending).toMatchObject({ name: 'AbortError' });
+    expect(computerTool.execute).toHaveBeenCalledOnce();
+  });
+});
 
 describe('page readiness in one document sample', () => {
   test.each(['new URL first', 'new content first'])(
