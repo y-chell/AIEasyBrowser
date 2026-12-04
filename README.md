@@ -263,8 +263,6 @@ Connecting automatically does not lift Chrome's permission boundaries. Debugging
 
 ## Development and tests
 
-When changing the extension, update the root, extension, Native Server, and shared package versions together with the version consistency test. Publishing is triggered by pushing a `v*` tag that matches the Native Server version, for example `v0.5.1` for `0.5.1`; a branch push or version change alone does not trigger a release.
-
 From the repository root:
 
 ```powershell

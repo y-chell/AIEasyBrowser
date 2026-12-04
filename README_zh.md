@@ -276,8 +276,6 @@ AIEasyBrowser 操作的是真实 Chrome profile 和已登录会话。桥接器�
 
 ## 开发与测试
 
-扩展有改动时同步更新根目录、扩展、Native Server、shared 的 `package.json` 版本及版本一致性测试。发布工作流由推送 `v*` tag 触发，tag 必须与 Native Server 版本一致，例如 `0.5.1` 对应 `v0.5.1`；仅推送分支或修改版本号不会触发发布。
-
 在源码根目录执行：
 
 ```powershell
