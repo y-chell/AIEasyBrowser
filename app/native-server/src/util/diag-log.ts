@@ -59,6 +59,7 @@ export interface LogFields {
   ok?: boolean;
   outputBytes?: number;
   truncated?: boolean;
+  outputTruncated?: boolean;
   checkRequested?: boolean;
 }
 
@@ -364,7 +365,7 @@ export function log(level: LogLevel, fields: LogFields): Error | undefined {
     const value = token(fields[field]);
     if (value) record[field] = value;
   }
-  for (const field of ['ok', 'truncated', 'checkRequested'] as const) {
+  for (const field of ['ok', 'truncated', 'outputTruncated', 'checkRequested'] as const) {
     if (typeof fields[field] === 'boolean') record[field] = fields[field];
   }
   if (

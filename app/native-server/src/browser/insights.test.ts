@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { logger, getLogFilePath, setLogDirForTests } from '../util/diag-log';
 import { recordUsage, usageScope, type UsageRecord } from './usage';
+import type { BrowserCommandResponse } from './protocol';
 import {
   collectInsights,
   readFeedback,
@@ -118,10 +119,72 @@ describe('automatic CLI usage metadata', () => {
       truncated: false,
       source: 'test',
     });
+    expect(readUsage().records[0]).not.toHaveProperty('outputTruncated');
     expect(fs.readFileSync(getLogFilePath(), 'utf8')).not.toContain('PRIVATE_TOOL');
     expect(
       usageScope('task', 'http://localhost/browser', path.join(directory, 'a')).session,
     ).not.toBe(usageScope('task', 'http://localhost/browser', path.join(directory, 'b')).session);
+  });
+  test.each<[string, Record<string, unknown>, BrowserCommandResponse, boolean]>([
+    ['eval cap', { command: 'eval' }, { ok: true, result: { truncated: true } }, true],
+    [
+      'flag in a page value',
+      { command: 'eval' },
+      { ok: true, result: { result: '{"truncated":true}' } },
+      false,
+    ],
+    [
+      'CDP cap',
+      { command: 'call', tool: 'chrome_cdp_command' },
+      { ok: true, result: { truncated: true, resultText: 'PRIVATE_OUTPUT' } },
+      true,
+    ],
+    [
+      'JavaScript cap with postcondition',
+      { command: 'call', tool: 'chrome_javascript', expect: { kind: 'text', text: 'Ready' } },
+      { ok: true, result: { result: { truncated: true }, expectation: {} } },
+      true,
+    ],
+    [
+      'CDP batch cap with view',
+      { command: 'call', tool: 'chrome_cdp_batch', view: true },
+      { ok: true, result: { result: { results: [{}, { truncated: true }] }, view: {} } },
+      true,
+    ],
+    [
+      'CDP cap retained in a failed batch',
+      { command: 'call', tool: 'chrome_cdp_batch' },
+      {
+        ok: false,
+        error: {
+          code: 'BROWSER_ERROR',
+          message: 'Second command failed',
+          details: { results: [{ truncated: true }, { success: false }] },
+        },
+      },
+      true,
+    ],
+    [
+      'CDP pagination flag',
+      { command: 'call', tool: 'chrome_cdp_scripts' },
+      { ok: true, result: { truncated: true, nextAfter: 1 } },
+      false,
+    ],
+  ])('records only a tool output byte cap: %s', (_name, payload, response, capped) => {
+    recordUsage(payload, response, {
+      session: 'fixture',
+      endpoint: 'endpoint',
+      source: 'test',
+      durationMs: 1,
+      outputBytes: 100,
+    });
+    const [record] = readUsage().records;
+    expect(record.truncated).toBe(false);
+    expect(record.outputTruncated).toBe(capped ? true : undefined);
+    expect(fs.readFileSync(getLogFilePath(), 'utf8')).not.toContain('PRIVATE_OUTPUT');
+    const findings = summarizeUsage([record]).findings;
+    expect(findings.some((item) => item.kind === 'scan_truncated')).toBe(false);
+    expect(findings.some((item) => item.kind === 'output_truncated')).toBe(capped);
   });
   test('distinguishes a high-level click from an act batch without storing its ref', () => {
     recordUsage(

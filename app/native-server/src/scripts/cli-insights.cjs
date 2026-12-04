@@ -92,6 +92,30 @@ async function runInsights() {
         ok(['insights', '--source', 'test', '--this-session', '--json']).result.failedCalls,
         1,
       );
+      const oversized = ok([
+        'call',
+        'chrome_cdp_command',
+        JSON.stringify({
+          method: 'Runtime.evaluate',
+          params: { expression: '"fixture output ".repeat(100)', returnByValue: true },
+          maxOutputBytes: 256,
+        }),
+      ]);
+      assert.equal(oversized.result.truncated, true);
+      const reported = ok(['insights', '--request', oversized.requestId]).result.command;
+      assert.equal(reported.outputTruncated, true);
+      assert.equal(reported.truncated, false);
+      const pageValue = ok(['eval', 'return {truncated:true}']);
+      assert.equal(
+        ok(['insights', '--request', pageValue.requestId]).result.command.outputTruncated,
+        undefined,
+      );
+      const findings = ok(['insights', '--source', 'test', '--this-session', '--json']).result
+        .findings;
+      assert.deepEqual(
+        findings.filter((item) => item.kind === 'output_truncated').map((item) => item.evidence),
+        [[oversized.requestId]],
+      );
       return {
         ok: true,
         browserCalls: 6,
@@ -99,6 +123,7 @@ async function runInsights() {
         testIsolation: true,
         survivesRotation: true,
         rejectedArgumentsRecorded: true,
+        outputTruncationTracked: true,
       };
     },
     async () => {

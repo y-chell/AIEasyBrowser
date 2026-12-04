@@ -73,6 +73,7 @@ export const usageRecordSchema = z.object({
   actionStatus: z.enum(['not_started', 'completed', 'partial', 'unknown']).optional(),
   completed: z.number().int().nonnegative().optional(),
   truncated: z.boolean(),
+  outputTruncated: z.literal(true).optional(),
   checkRequested: z.boolean(),
 });
 export type UsageRecord = z.infer<typeof usageRecordSchema>;
@@ -81,6 +82,29 @@ function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+function outputWasTruncated(
+  payload: Record<string, unknown>,
+  response: BrowserCommandResponse,
+  result: Record<string, unknown>,
+): boolean {
+  // Read tool envelope flags, not flags in evaluated values or paginated results.
+  if (payload.command === 'eval') return result.truncated === true;
+  if (payload.command !== 'call') return false;
+  const output =
+    payload.expect !== undefined || payload.view === true ? object(result.result) : result;
+  switch (payload.tool) {
+    case 'chrome_javascript':
+    case 'chrome_cdp_command':
+      return output.truncated === true;
+    case 'chrome_cdp_batch': {
+      const entries = response.ok ? output.results : object(response.error?.details).results;
+      return Array.isArray(entries) && entries.some((entry) => object(entry).truncated === true);
+    }
+    default:
+      return false;
+  }
 }
 
 export function recordUsage(
@@ -100,7 +124,6 @@ export function recordUsage(
       ? `call:${payload.tool}`
       : (context.commandName ?? String(payload.command));
   const result = object(response.result);
-  // Only interpret truncation in known scan outputs, never arbitrary eval results.
   const scan =
     payload.command === 'scan'
       ? result
@@ -140,6 +163,7 @@ export function recordUsage(
         ? completed
         : undefined,
     truncated: scan.truncated === true,
+    outputTruncated: outputWasTruncated(payload, response, result) ? true : undefined,
     checkRequested: payload.expect !== undefined || payload.command === 'wait',
   });
   logger.info(record);

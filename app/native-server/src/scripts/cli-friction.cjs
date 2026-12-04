@@ -56,6 +56,25 @@ async function runFriction() {
         'unknown option',
       );
       assert.equal(evaluate('return window.versionModel'), before);
+      const paragraphs = [
+        'First paragraph',
+        'Second paragraph',
+        'Third paragraph',
+        'Fourth paragraph',
+      ];
+      const withBlanks = paragraphs.flatMap((text, index) => (index === 0 ? [text] : ['', text]));
+      for (const lines of [paragraphs, withBlanks, paragraphs]) {
+        const editorScan = ok(['scan', '--frame', '0']).result;
+        ok(['fill', findRef(editorScan.elements, 'draft-body'), lines.join('\n'), '--no-scan']);
+        assert.deepEqual(evaluate('return window.savedLines'), lines, 'editor input model');
+        assert.deepEqual(
+          evaluate(
+            'return Array.from(document.querySelector("#draft-body").childNodes, node => node.textContent)',
+          ),
+          lines,
+          'editor DOM paragraph boundaries after replacement',
+        );
+      }
       const hash = '0123456789abcdef0123456789abcdef01234567';
       const redacted = evaluate(
         'return {auth:true,commitHash:' + JSON.stringify(hash) + ',token:"fixture-secret"}',
@@ -106,6 +125,7 @@ async function runFriction() {
         ok: true,
         selectModel: true,
         currentOption: true,
+        richTextReplacements: 3,
         redaction: true,
         errorCodes: true,
         navigationWaits: 2,

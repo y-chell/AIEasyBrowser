@@ -326,6 +326,7 @@ export function summarizeUsage(records: UsageRecord[]) {
     if (row.durationMs >= 5000 && row.tool !== 'wait' && row.tool !== 'call:chrome_wait_for')
       add(row.phase === 'expect' ? 'slow_check' : 'slow_command', row);
     if (row.truncated) add('scan_truncated', row);
+    if (row.outputTruncated) add('output_truncated', row);
     history.push(row);
     histories.set(historyKey, history.slice(-3));
     if (
