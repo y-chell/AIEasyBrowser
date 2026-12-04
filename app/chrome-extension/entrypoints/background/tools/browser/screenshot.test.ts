@@ -32,7 +32,7 @@ vi.mock('@/utils/image-utils', () => ({
 }));
 import { screenshotTool } from './screenshot';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
-import { compressImage } from '@/utils/image-utils';
+import { canvasToDataURL, compressImage, cropAndResizeImage } from '@/utils/image-utils';
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -114,6 +114,29 @@ function hiddenPage() {
   const pageVisibility = { visibilityState: 'hidden', hidden: true, hasFocus: false };
   vi.mocked(chrome.scripting.executeScript).mockResolvedValue([{ result: pageVisibility }] as any);
   return pageVisibility;
+}
+
+function elementGeometry(rect: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  canAlign?: boolean;
+}) {
+  const original = vi.mocked(cdpSessionManager.sendCommand).getMockImplementation()!;
+  vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (tab, method, params) => {
+    const expression = (params as { expression?: string }).expression ?? '';
+    if (method === 'Runtime.evaluate' && expression.includes('const position =')) {
+      return {
+        result: { value: { x: 0, y: 251, w: 800, h: 600, measuredAt: Date.now(), clip: rect } },
+      };
+    }
+    if (method === 'Runtime.evaluate' && expression.includes('scrollTo('))
+      return { result: { value: true } };
+    if (method === 'Runtime.evaluate' && expression.includes('querySelectorAll('))
+      return { result: { value: rect } };
+    return original(tab, method, params);
+  });
 }
 
 describe('targeted browser pixel capture', () => {
@@ -213,6 +236,96 @@ describe('targeted browser pixel capture', () => {
       .mock.calls.find(([, method]) => method === 'Runtime.evaluate')!;
     expect((evalCall[2] as any).expression).toContain('matches.length !== 1');
     expect(chrome.tabs.captureVisibleTab).not.toHaveBeenCalled();
+  });
+
+  test('crops the rendered viewport for an in-view selector without scrolling or resizing', async () => {
+    elementGeometry({ x: 100, y: 300, width: 500, height: 200 });
+    vi.mocked(canvasToDataURL).mockResolvedValueOnce('data:image/png;base64,Y3JvcA==');
+    const result = await capture({ selector: '#illustration' });
+    expect(result.isError).toBe(false);
+    expect(cdpSessionManager.sendCommand).toHaveBeenCalledWith(7, 'Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+    });
+    expect(cdpSessionManager.sendCommand).toHaveBeenCalledTimes(4);
+    expect(cropAndResizeImage).toHaveBeenCalledWith('data:image/png;base64,cGl4ZWxz', {
+      x: 125,
+      y: 125,
+      width: 625,
+      height: 250,
+    });
+    expect(compressImage).toHaveBeenCalledWith(
+      'data:image/png;base64,Y3JvcA==',
+      expect.any(Object),
+    );
+    expect(JSON.parse((result.content[0] as any).text).geometry.scrollAdjusted).toBeUndefined();
+  });
+
+  test('aligns a partially visible loaded image and restores the prior viewport', async () => {
+    elementGeometry({ x: 100, y: 750, width: 500, height: 100, canAlign: true });
+    vi.mocked(canvasToDataURL).mockResolvedValueOnce('data:image/png;base64,Y3JvcA==');
+    const result = await capture({ selector: '#illustration' });
+    expect(result.isError).toBe(false);
+    expect(cdpSessionManager.sendCommand).toHaveBeenCalledWith(7, 'Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+    });
+    expect(cdpSessionManager.sendCommand).toHaveBeenLastCalledWith(7, 'Runtime.evaluate', {
+      expression: expect.stringContaining('scrollX === 0 && scrollY === 251'),
+      returnByValue: true,
+    });
+    expect(cropAndResizeImage).toHaveBeenCalledWith('data:image/png;base64,cGl4ZWxz', {
+      x: 125,
+      y: 624,
+      width: 625,
+      height: 125,
+    });
+    expect(JSON.parse((result.content[0] as any).text).geometry).toMatchObject({
+      scrollAdjusted: true,
+      scroll: { x: 0, y: 251 },
+      guidance: expect.stringContaining('measure again before clicking'),
+    });
+  });
+
+  test('restores the prior viewport even if the aligned capture fails', async () => {
+    elementGeometry({ x: 100, y: 750, width: 500, height: 100, canAlign: true });
+    const original = vi.mocked(cdpSessionManager.sendCommand).getMockImplementation()!;
+    vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (tab, method, params) => {
+      if (method === 'Page.captureScreenshot') throw new Error('image readback failed');
+      return original(tab, method, params);
+    });
+    expect((await capture({ selector: '#illustration' })).isError).toBe(true);
+    expect(cdpSessionManager.sendCommand).toHaveBeenLastCalledWith(7, 'Runtime.evaluate', {
+      expression: expect.stringContaining("scrollTo({left: 0, top: 200, behavior: 'instant'})"),
+      returnByValue: true,
+    });
+    expect(cropAndResizeImage).not.toHaveBeenCalled();
+  });
+
+  test('does not scroll a partially visible element that is not an eligible image', async () => {
+    elementGeometry({ x: 100, y: 750, width: 500, height: 100 });
+    expect((await capture({ selector: '#block' })).isError).toBe(false);
+    expect(cdpSessionManager.sendCommand).toHaveBeenLastCalledWith(7, 'Page.captureScreenshot', {
+      format: 'png',
+      fromSurface: true,
+      captureBeyondViewport: true,
+      clip: { x: 100, y: 750, width: 500, height: 100, scale: 1 },
+    });
+    expect(cropAndResizeImage).not.toHaveBeenCalled();
+  });
+
+  test('reports that the scroll could not be restored instead of returning a successful crop', async () => {
+    elementGeometry({ x: 100, y: 750, width: 500, height: 100, canAlign: true });
+    const original = vi.mocked(cdpSessionManager.sendCommand).getMockImplementation()!;
+    vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (tab, method, params) => {
+      if (method === 'Runtime.evaluate' && (params as any).expression.includes('scrollY === 251'))
+        return { result: { value: false } };
+      return original(tab, method, params);
+    });
+    const result = await capture({ selector: '#illustration' });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result)).toContain('Screenshot scroll restoration failed');
+    expect(cropAndResizeImage).not.toHaveBeenCalled();
   });
 
   test('quotes selectors as data inside the geometry expression', async () => {

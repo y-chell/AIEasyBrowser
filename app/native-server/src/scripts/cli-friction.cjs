@@ -2,6 +2,9 @@
 
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   runCli,
   assertOk,
@@ -12,6 +15,33 @@ const {
   cleanupTargets,
   runWithCleanup,
 } = require('./cli-regression.cjs');
+
+function checkScreenshot(view, evaluate, expected) {
+  const file = fs.realpathSync(view.imagePath);
+  const dir = path.dirname(file);
+  assert.equal(path.dirname(dir), fs.realpathSync(os.tmpdir()));
+  assert.match(path.basename(dir), /^aieasybrowser-view-[A-Za-z0-9]{6}$/);
+  assert.equal(path.basename(file), 'page.jpg');
+  try {
+    const data = fs.readFileSync(file).toString('base64');
+    assert(data.length < 24_000, 'fixture screenshot should fit in one CLI argument');
+    const colors = evaluate(`const image = new Image();
+      image.src = 'data:image/jpeg;base64,${data}';
+      await image.decode();
+      const ctx = new OffscreenCanvas(image.width, image.height).getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      return [0.15,0.9].map(y => [...ctx.getImageData(Math.floor(image.width / 2), Math.floor(y * image.height), 1, 1).data].slice(0,3));`);
+    assert(
+      colors.every((rgb, row) =>
+        rgb.every((channel, i) => Math.abs(channel - expected[row][i]) <= 12),
+      ),
+      `Unexpected screenshot pixels: ${JSON.stringify(colors)} (expected ${JSON.stringify(expected)})`,
+    );
+  } finally {
+    fs.unlinkSync(file);
+    fs.rmdirSync(dir);
+  }
+}
 
 async function runFriction() {
   const name = 'friction_' + randomUUID().slice(0, 8);
@@ -121,6 +151,39 @@ async function runFriction() {
       );
       ok(['wait', '{"kind":"text","text":"Not selected"}', '--timeout', '5000', '--no-scan']);
       assert.equal(evaluate('return location.search'), '?arrived=2');
+
+      tabs.push(ok(['open', new URL('/screenshot', url).href, '--background']).result.tabId);
+      ok([
+        'wait',
+        JSON.stringify({
+          kind: 'javascript',
+          predicate: 'document.querySelector("#figure")?.naturalWidth > 0',
+        }),
+        '--timeout',
+        '5000',
+        '--no-scan',
+      ]);
+      const colors = [
+        [184, 40, 32],
+        [33, 73, 199],
+      ];
+      for (const fullyVisible of [true, false]) {
+        const start =
+          evaluate(`const rect = document.querySelector('#figure').getBoundingClientRect();
+          const top = rect.top + scrollY - innerHeight + ${fullyVisible ? 'rect.height + 60' : 'rect.height - 70'};
+          scrollTo({top, behavior:'instant'});
+          return scrollY;`);
+        const view = ok(['view', '--selector', '#figure']).result;
+        checkScreenshot(view, evaluate, colors);
+        assert.equal(view.geometry.scrollAdjusted, fullyVisible ? undefined : true);
+        assert.equal(evaluate('return scrollY'), start, 'view preserves the original scroll');
+      }
+      const tall = ok(['view', '--selector', '#tall']).result;
+      checkScreenshot(tall, evaluate, [
+        [140, 35, 87],
+        [0, 133, 50],
+      ]);
+      assert.equal(tall.geometry.scrollAdjusted, undefined);
       return {
         ok: true,
         selectModel: true,
@@ -129,6 +192,7 @@ async function runFriction() {
         redaction: true,
         errorCodes: true,
         navigationWaits: 2,
+        screenshotPixelChecks: 3,
       };
     },
     async () => {

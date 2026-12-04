@@ -110,6 +110,17 @@ interface ScreenshotPageDetails {
   currentScrollY: number;
 }
 
+type ScreenshotRect = { x: number; y: number; width: number; height: number };
+
+function containsRect(outer: ScreenshotRect, inner: ScreenshotRect) {
+  return (
+    inner.x >= outer.x &&
+    inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width &&
+    inner.y + inner.height <= outer.y + outer.height
+  );
+}
+
 interface CdpScreenshotResult {
   dataUrl: string;
   widthCss: number;
@@ -124,7 +135,8 @@ interface CdpScreenshotResult {
     cssViewport: { width: number; height: number };
     scroll: { x: number; y: number };
     devicePixelRatio: number;
-    clip: { x: number; y: number; width: number; height: number };
+    clip: ScreenshotRect;
+    scrollAdjusted?: true;
   };
 }
 
@@ -227,24 +239,29 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
       let widthCss = viewportWidth;
       let heightCss = viewportHeight;
       let truncated = false;
+      let clip: ScreenshotRect | undefined;
+      let canAlignImage = false;
 
-      if (args.selector) {
-        // Capture the selected tab's rendered pixels directly. captureVisibleTab
-        // would crop whichever tab is active, and cannot capture a tall element.
-        const geometry: any = await send('Runtime.evaluate', {
-          expression: `(() => {
+      const elementExpression = args.selector
+        ? `(() => {
             const matches = document.querySelectorAll(${JSON.stringify(args.selector)});
             if (matches.length !== 1) throw new Error('Screenshot selector must match exactly one element; found ' + matches.length);
             const element = matches[0];
             const rect = element.getBoundingClientRect();
             if (rect.width <= 0 || rect.height <= 0) throw new Error('Screenshot element has no rendered area');
+            let canAlign = element instanceof HTMLImageElement && element.complete && element.naturalWidth > 0;
             for (let node = element; node; node = node.parentElement) {
               const style = getComputedStyle(node);
               if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')
                 throw new Error('Screenshot element is hidden');
+              if (style.position === 'fixed' || style.position === 'sticky') canAlign = false;
             }
-            return {x: rect.left + scrollX, y: rect.top + scrollY, width: rect.width, height: rect.height};
-          })()`,
+            return {x: rect.left + scrollX, y: rect.top + scrollY, width: rect.width, height: rect.height, canAlign};
+          })()`
+        : undefined;
+      if (elementExpression) {
+        const geometry: any = await send('Runtime.evaluate', {
+          expression: elementExpression,
           returnByValue: true,
         });
         if (geometry?.exceptionDetails)
@@ -269,20 +286,13 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
           throw new Error('Screenshot element is outside the document');
         truncated = heightCss > SCREENSHOT_CONSTANTS.MAX_CAPTURE_HEIGHT_PX;
         heightCss = Math.min(heightCss, SCREENSHOT_CONSTANTS.MAX_CAPTURE_HEIGHT_PX);
-        captureParams.captureBeyondViewport = true;
-        captureParams.clip = { x, y, width: widthCss, height: heightCss, scale: 1 };
+        clip = { x, y, width: widthCss, height: heightCss };
+        canAlignImage = rect.canAlign === true;
       } else if (args.fullPage === true) {
         widthCss = totalWidth;
         heightCss = Math.min(totalHeight, SCREENSHOT_CONSTANTS.MAX_CAPTURE_HEIGHT_PX);
         truncated = totalHeight > heightCss;
-        captureParams.captureBeyondViewport = true;
-        captureParams.clip = {
-          x: 0,
-          y: 0,
-          width: widthCss,
-          height: heightCss,
-          scale: 1,
-        };
+        clip = { x: 0, y: 0, width: widthCss, height: heightCss };
       }
 
       const measurement: any = await send('Runtime.evaluate', {
@@ -308,42 +318,157 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
         throw new Error('Screenshot viewport returned invalid geometry');
       }
       // Unclipped captures include scrollbars; CDP's layout clientWidth excludes them.
-      if (!captureParams.clip) {
+      if (!clip) {
         widthCss = geometry.width;
         heightCss = geometry.height;
       }
-      const clip = (captureParams.clip as
-        { x: number; y: number; width: number; height: number } | undefined) ?? {
+      const viewport = {
         x: visualViewport.pageX ?? geometry.scrollX,
         y: visualViewport.pageY ?? geometry.scrollY,
-        width: widthCss,
-        height: heightCss,
+        width: geometry.width,
+        height: geometry.height,
       };
-      const captureStartedAt = Date.now();
-      const shot: any = await send('Page.captureScreenshot', captureParams).catch((error) => {
-        if (signal?.aborted) throw error;
-        throw new Error(
-          `CDP Page.captureScreenshot failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      });
-      const base64Data = typeof shot?.data === 'string' ? shot.data : '';
-      if (!base64Data) {
-        throw new Error('CDP Page.captureScreenshot returned empty data');
+      // Native clip resizes the compositor surface, which can return an unpainted frame.
+      const unzoomed =
+        (visualViewport.scale ?? 1) === 1 &&
+        Math.abs(viewport.x - geometry.scrollX) < 1 &&
+        Math.abs(viewport.y - geometry.scrollY) < 1;
+      let cropViewport = !!(elementExpression && clip && unzoomed && containsRect(viewport, clip));
+      const originalX = geometry.scrollX;
+      const originalY = geometry.scrollY;
+      let alignY: number | undefined;
+      if (
+        !cropViewport &&
+        clip &&
+        unzoomed &&
+        canAlignImage &&
+        clip.height + 2 <= viewport.height &&
+        clip.y < viewport.y + viewport.height &&
+        clip.y + clip.height > viewport.y &&
+        clip.x >= viewport.x &&
+        clip.x + clip.width <= viewport.x + viewport.width
+      ) {
+        const target =
+          clip.y < viewport.y ? clip.y - 1 : clip.y + clip.height - viewport.height + 1;
+        const top = Math.max(0, Math.min(totalHeight - viewport.height, target));
+        if (containsRect({ ...viewport, y: top }, clip)) alignY = top;
+      }
+      const sameDocument = `(performance.timeOrigin === ${geometry.timeOrigin} && location.href === ${JSON.stringify(geometry.url)})`;
+      let captureStartedAt: number;
+      let captureFinishedAt: number;
+      let dataUrl: string;
+      let movedScroll: { x: number; y: number } | undefined;
+      let captureError: unknown;
+      try {
+        if (alignY !== undefined) {
+          signal?.throwIfAborted();
+          // Get the scroll receipt before honoring cancellation so cleanup knows where we moved.
+          const aligned: any = await boundedScreenshotStep(
+            cdpSessionManager.sendCommand(tabId, 'Runtime.evaluate', {
+              expression: `(() => {
+                if (!${sameDocument} || scrollX !== ${originalX} || scrollY !== ${originalY}) return null;
+                scrollTo({left: ${originalX}, top: ${alignY}, behavior: 'instant'});
+                const position = { x: scrollX, y: scrollY, w: innerWidth, h: innerHeight, measuredAt: Date.now() };
+                try { return { ...position, clip: ${elementExpression} }; }
+                catch { return position; }
+              })()`,
+              returnByValue: true,
+            }),
+          );
+          const moved = aligned?.result?.value;
+          if (
+            aligned?.exceptionDetails ||
+            !moved ||
+            !Number.isFinite(moved.x) ||
+            !Number.isFinite(moved.y)
+          )
+            throw new Error('Could not align the image with the screenshot viewport');
+          if (moved.x !== originalX || moved.y !== originalY)
+            movedScroll = { x: moved.x, y: moved.y };
+          viewport.x = geometry.scrollX = moved.x;
+          geometry.scrollY = viewport.y = moved.y;
+          geometry.measuredAt = moved.measuredAt;
+          clip = moved.clip;
+          if (
+            moved.w !== viewport.width ||
+            moved.h !== viewport.height ||
+            !clip ||
+            !containsRect(viewport, clip)
+          )
+            throw new Error('Image layout changed while aligning the screenshot viewport');
+          widthCss = clip.width;
+          heightCss = clip.height;
+          cropViewport = true;
+        }
+        if (clip && !cropViewport) {
+          captureParams.captureBeyondViewport = true;
+          captureParams.clip = { ...clip, scale: 1 };
+        }
+        captureStartedAt = Date.now();
+        const shot: any = await send('Page.captureScreenshot', captureParams).catch((error) => {
+          if (signal?.aborted) throw error;
+          throw new Error(
+            `CDP Page.captureScreenshot failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+        captureFinishedAt = Date.now();
+        const base64Data = typeof shot?.data === 'string' ? shot.data : '';
+        if (!base64Data) throw new Error('CDP Page.captureScreenshot returned empty data');
+        dataUrl = `data:image/png;base64,${base64Data}`;
+      } catch (error) {
+        captureError = error;
+        throw error;
+      } finally {
+        if (movedScroll) {
+          // Roll back on timeout too, without moving a page the user has since scrolled.
+          await boundedScreenshotStep(
+            cdpSessionManager.sendCommand(tabId, 'Runtime.evaluate', {
+              expression: `(() => {
+                if (${sameDocument} && scrollX === ${movedScroll.x} && scrollY === ${movedScroll.y}) {
+                  scrollTo({left: ${originalX}, top: ${originalY}, behavior: 'instant'});
+                  return Math.abs(scrollX - ${originalX}) < 1 && Math.abs(scrollY - ${originalY}) < 1;
+                }
+                return true;
+              })()`,
+              returnByValue: true,
+            }),
+          )
+            .then((restored: any) => {
+              if (restored?.exceptionDetails || restored?.result?.value !== true)
+                throw new Error('Could not restore the screenshot scroll position');
+            })
+            .catch((error) => {
+              throw new Error(
+                `Screenshot scroll restoration failed: ${String(error)}${captureError ? `; capture failed: ${String(captureError)}` : ''}`,
+              );
+            });
+        }
+      }
+      if (cropViewport && clip) {
+        const dpr = geometry.devicePixelRatio;
+        const cropCanvas = await cropAndResizeImage(dataUrl, {
+          x: Math.round((clip.x - viewport.x) * dpr),
+          y: Math.round((clip.y - viewport.y) * dpr),
+          width: Math.max(1, Math.round(clip.width * dpr)),
+          height: Math.max(1, Math.round(clip.height * dpr)),
+        });
+        dataUrl = await canvasToDataURL(cropCanvas);
       }
 
       return {
-        dataUrl: `data:image/png;base64,${base64Data}`,
+        dataUrl,
         widthCss,
         heightCss,
         geometry: {
           measuredAt: geometry.measuredAt,
           captureStartedAt,
-          captureFinishedAt: Date.now(),
+          captureFinishedAt,
           document: { url: geometry.url, timeOrigin: geometry.timeOrigin },
           cssViewport: { width: geometry.width, height: geometry.height },
           scroll: { x: geometry.scrollX, y: geometry.scrollY },
           devicePixelRatio: geometry.devicePixelRatio,
-          clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height },
+          clip: clip ? { x: clip.x, y: clip.y, width: clip.width, height: clip.height } : viewport,
+          ...(movedScroll ? { scrollAdjusted: true } : {}),
         },
         pageDetails: {
           totalWidth,
@@ -551,6 +676,10 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
             'viewportX = imageX * scaleX + offsetX; viewportY = imageY * scaleY + offsetY. This is capture-time geometry, invalid after scrolling, navigation, resize or layout changes. Iframe-local coordinates need live iframe offsets; image coordinates already include them. Offscreen points must be scrolled into view and measured again.';
         }
       }
+
+      if (storeBase64 && results.geometry?.scrollAdjusted)
+        results.geometry.guidance +=
+          ' Capture temporarily moved the viewport; measure again before clicking.';
 
       if (savePng === true) {
         // Save PNG file to downloads

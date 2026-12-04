@@ -121,6 +121,8 @@ aieasybrowser --session research view --full
 
 Open the returned `imagePath` with the host's image reader (for example `read_image`). The CLI captures the selected tab's rendered pixels, stores one temporary image outside Downloads, and returns its path rather than a Base64 text dump. It does not click image download links, fetch source-image URLs, or require browser focus. `--selector` must identify exactly one element in the top document; use it to inspect one image or a region containing several images at higher detail. It can capture a tall element beyond the viewport. `--full` gives an overview with a bounded output size; zoom into individual regions when small text is unreadable. Lazy-loaded images must first be rendered by scrolling the page. Screenshot CDP steps have a 15-second deadline and release their debugger owner on timeout or cancellation. A hidden-page capture failure reports `PAGE_HIDDEN`; do not switch silently to an active tab or download originals to hide the failure. Delete the temporary screenshot after inspection unless the user wants to keep it. Seeing images still requires a vision-capable model and a host image reader; plain shell JSON alone is not visual input.
 
+Start with the viewport when a forum image is already readable. Element captures crop the rendered viewport when possible. A loaded, partially visible image that fits in one viewport may be briefly scrolled into view and restored; `geometry.scrollAdjusted` means coordinate clicks need a fresh measurement.
+
 ## Advanced tools
 
 ```sh
