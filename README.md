@@ -14,7 +14,7 @@ The goal is to make browser control easier, faster, and more accurate for agents
 
 Under-two-minute overview with a real run against this repository (Chinese narration, burned-in subtitles):
 
-https://github.com/user-attachments/assets/30ccdb36-47f8-4592-a971-d7bf1bbd7e2c
+https://github.com/user-attachments/assets/b0566680-3a62-4835-8f91-447e0e340689
 
 ## Why AIEasyBrowser
 

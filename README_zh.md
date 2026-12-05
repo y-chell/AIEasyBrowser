@@ -14,7 +14,7 @@ AIEasyBrowser 是面向 Agent 的浏览器控制工具，通过 CLI + Skill，�
 
 不到两分钟的介绍，演示部分是对本仓库页面的一次真实操作：
 
-https://github.com/user-attachments/assets/30ccdb36-47f8-4592-a971-d7bf1bbd7e2c
+https://github.com/user-attachments/assets/b0566680-3a62-4835-8f91-447e0e340689
 
 ## 为什么做 AIEasyBrowser
 
