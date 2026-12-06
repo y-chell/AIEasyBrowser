@@ -556,6 +556,52 @@ describe('compact scan discovery before truncation', () => {
     );
     expect(ids(page.scan())).toEqual(['dialog-action', 'popover-action', 'background']);
   });
+  test.each(['listbox', 'menu'])(
+    'prioritizes small %s popups ahead of main-page buttons',
+    (role) => {
+      const p = fixture();
+      const popup = p.element('div', 'popup', { width: 160, height: 90 });
+      popup.attrs.role = role;
+      const option = p.element('div', 'option');
+      option.attrs.role = role === 'listbox' ? 'option' : 'menuitem';
+      popup.append(option);
+      p.document.body.append(p.element('button', 'background'), popup);
+      expect(ids(p.scan(1))).toEqual(['option']);
+      popup.style.opacity = '0';
+      expect(ids(p.scan(1))).toEqual(['background']);
+    },
+  );
+  test.each([
+    'single field',
+    'two controls',
+    'two labels',
+    'hidden label',
+    'different for',
+    'private label',
+  ])('uses a nearby field label only with unambiguous ownership: %s', (state) => {
+    const p = fixture();
+    const field = p.element('div', 'field');
+    const label = p.element('label', 'label');
+    label.textContent = 'Model';
+    const wrapper = p.element('div', 'wrapper');
+    const trigger = p.element('button', 'trigger');
+    trigger.attrs['aria-haspopup'] = 'true';
+    trigger.attrs['aria-label'] = 'Select option';
+    trigger.textContent = 'Choose';
+    wrapper.append(trigger);
+    field.append(label, wrapper);
+    p.document.body.append(field);
+    if (state === 'two controls') wrapper.append(p.element('button', 'another'));
+    if (state === 'two labels') field.append(p.element('label', 'other'));
+    if (state === 'hidden label') label.style.display = 'none';
+    if (state === 'different for') label.attrs.for = 'other';
+    if (state === 'private label') label.append(p.element('input', 'secret'));
+    const found = p.scan().elements.find((element: any) => element.attrs.id === 'trigger');
+    expect(found.text).toBe('Choose');
+    expect(found.label).toBe('Select option');
+    if (state === 'single field') expect(found.context).toBe('Model');
+    else expect(found).not.toHaveProperty('context');
+  });
 
   test('crosses shadow hosts for dialog priority and overflow clipping', () => {
     const page = fixture();

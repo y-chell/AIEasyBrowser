@@ -48,8 +48,8 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
         }
 
         element = target;
-        // behavior:'auto' scrolls synchronously; getBoundingClientRect below forces layout.
-        element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+        // 'auto' inherits CSS smooth scrolling, leaving hit testing at the old position.
+        element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
 
         const rect = element.getBoundingClientRect();
         clickX = rect.left + rect.width / 2;
@@ -152,7 +152,7 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
         };
 
         // First sroll so that the element is in view, then check visibility.
-        element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+        element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
         elementInfo.isVisible = isElementVisible(element);
         if (!elementInfo.isVisible) {
           return {

@@ -38,7 +38,7 @@ function helper(kind: 'click' | 'fill') {
     getBoundingClientRect() {
       return { x: 0, y: 0, left: 0, top: 0, right: 100, bottom: 40, width: 100, height: 40 };
     }
-    scrollIntoView() {}
+    scrollIntoView(_options?: { behavior?: string }) {}
     matches() {
       return this.disabled;
     }
@@ -68,7 +68,7 @@ function helper(kind: 'click' | 'fill') {
     getSelection: () => selection,
     createRange: () => ({ selectNodeContents: vi.fn() }),
     execCommand: vi.fn(() => true),
-    querySelectorAll: vi.fn(() => [target]),
+    querySelectorAll: vi.fn((_selector: string) => [target]),
     getElementById: vi.fn((_id: string): Element | null => null),
     elementFromPoint: vi.fn(() => target),
   };
@@ -91,6 +91,7 @@ function helper(kind: 'click' | 'fill') {
     Element,
     MouseEvent: Event,
     Event,
+    Date,
     CSS: { escape: (value: string) => value },
     setTimeout,
     chrome: {
@@ -179,6 +180,29 @@ describe('injected interaction preconditions', () => {
     expect((await f.request({ ref: 'ref_1', value: 'visible now' })).success).toBe(true);
     expect(f.target.value).toBe('visible now');
   });
+  test.each(['click', 'fill'] as const)(
+    'uses immediate scrolling for %s on a CSS smooth-scroll page',
+    async (kind) => {
+      const f = helper(kind);
+      const rect = f.target.getBoundingClientRect();
+      let offscreen = true;
+      f.target.getBoundingClientRect = () =>
+        offscreen ? { ...rect, y: 2000, top: 2000, bottom: 2040 } : rect;
+      f.target.scrollIntoView = (options) => {
+        if (options?.behavior === 'instant') offscreen = false;
+      };
+      expect(await f.request({ ref: 'ref_1', value: 'visible now' })).toMatchObject({
+        success: true,
+      });
+      expect(f.target.events).toContain(kind === 'click' ? 'click' : 'input');
+      const covered = helper(kind);
+      covered.document.elementFromPoint.mockReturnValue(null as any);
+      expect((await covered.request({ ref: 'ref_1', value: 'blocked' })).error).toContain(
+        'NOT_INTERACTABLE',
+      );
+      expect(covered.target.events).toEqual([]);
+    },
+  );
   test.each(['next', 'Next version'])(
     'updates an input-bound select model using %s',
     async (value) => {
@@ -343,6 +367,100 @@ describe('injected interaction preconditions', () => {
       expect(result.error).toBeTruthy();
       expect(result.error).not.toContain('NOT_INTERACTABLE:');
       expect(option.click).not.toHaveBeenCalled();
+    },
+  );
+  test.each(['mounted portal', 'hidden portal', 'existing unrelated listbox'])(
+    'selects only the listbox opened by an unlinked trigger: %s',
+    async (state) => {
+      const f = helper('fill');
+      f.target.attrs = { 'aria-haspopup': 'true', 'aria-expanded': 'false' };
+      const existing = new f.Element();
+      existing.attrs.role = 'listbox';
+      existing.contains = () => true;
+      const popup = new f.Element();
+      popup.attrs.role = 'listbox';
+      popup.contains = () => true;
+      const option = new f.Element();
+      option.attrs.role = 'option';
+      option.textContent = 'By day';
+      option.contains = () => true;
+      popup.children = [option];
+      const unrelated = new f.Element();
+      unrelated.attrs.role = 'option';
+      unrelated.textContent = 'By day';
+      existing.children = [unrelated];
+      let mounted = state === 'hidden portal';
+      if (mounted) f.styles.set(popup, { opacity: '0' });
+      f.document.querySelectorAll.mockImplementation((selector: string) =>
+        selector === '[role="listbox"]'
+          ? [
+              ...(state === 'existing unrelated listbox' ? [existing] : []),
+              ...(mounted ? [popup] : []),
+            ]
+          : [f.target],
+      );
+      f.target.click.mockImplementation(() => {
+        f.target.attrs['aria-expanded'] = 'true';
+        mounted = true;
+        f.styles.delete(popup);
+      });
+      expect(await f.request({ ref: 'ref_1', value: 'By day', selectOption: true })).toMatchObject({
+        success: true,
+      });
+      expect(f.target.click).toHaveBeenCalledOnce();
+      expect(option.click).toHaveBeenCalledOnce();
+      expect(unrelated.click).not.toHaveBeenCalled();
+    },
+  );
+  test('rejects an already open unlinked dropdown without toggling or choosing page text', async () => {
+    const f = helper('fill');
+    f.target.attrs = { 'aria-haspopup': 'true', 'aria-expanded': 'true' };
+    expect((await f.request({ ref: 'ref_1', value: 'Next', selectOption: true })).error).toContain(
+      'NOT_INTERACTABLE',
+    );
+    expect(f.target.click).not.toHaveBeenCalled();
+  });
+  test.each(['two new listboxes', 'only existing listbox', 'trigger did not expand'])(
+    'does not guess an unlinked popup: %s',
+    async (state) => {
+      vi.useFakeTimers();
+      try {
+        const f = helper('fill');
+        f.target.attrs = { 'aria-haspopup': 'true', 'aria-expanded': 'false' };
+        const popups = [new f.Element(), new f.Element()];
+        const option = new f.Element();
+        option.attrs.role = 'option';
+        option.textContent = 'Next';
+        option.contains = () => true;
+        for (const popup of popups) {
+          popup.attrs.role = 'listbox';
+          popup.contains = () => true;
+          popup.children = [option];
+        }
+        let opened = false;
+        f.document.querySelectorAll.mockImplementation(() =>
+          state === 'only existing listbox'
+            ? [popups[0]]
+            : opened
+              ? state === 'two new listboxes'
+                ? popups
+                : [popups[0]]
+              : [],
+        );
+        f.target.click.mockImplementation(() => {
+          opened = true;
+          if (state !== 'trigger did not expand') f.target.attrs['aria-expanded'] = 'true';
+        });
+        const pending = f.request({ ref: 'ref_1', value: 'Next', selectOption: true });
+        await vi.advanceTimersByTimeAsync(2100);
+        const result = await pending;
+        expect(result.error).toBeTruthy();
+        expect(result.error).not.toContain('NOT_INTERACTABLE:');
+        expect(option.click).not.toHaveBeenCalled();
+        expect(f.target.click).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+      }
     },
   );
   test('hit-tests the visible part of a tall editable host', async () => {

@@ -158,7 +158,37 @@ async function runFriction() {
       ok(['wait', '{"kind":"element","selector":"#button-47"}', '--timeout', '5000', '--no-scan']);
       const controls = () => ok(['scan', '--limit', '100', '--text', '0', '--frame', '0']).result;
       const versionScan = controls();
-      const version = versionScan.elements.find((element) => element.id === 'native-choice');
+      ok([
+        'select',
+        findRef(versionScan.elements, 'portal-dropdown'),
+        'Portal west',
+        '--expect',
+        JSON.stringify({
+          kind: 'javascript',
+          predicate:
+            'document.querySelector("#portal-dropdown").textContent === "Portal west" && document.querySelectorAll("[role=listbox]").length === 1',
+        }),
+        '--timeout',
+        '5000',
+        '--no-scan',
+      ]);
+      const belowScan = controls();
+      ok([
+        'select',
+        findRef(belowScan.elements, 'below-fold'),
+        'Next',
+        '--expect',
+        JSON.stringify({
+          kind: 'javascript',
+          predicate: 'document.querySelector("#below-fold").value === "next"',
+        }),
+        '--timeout',
+        '5000',
+        '--no-scan',
+      ]);
+      evaluate('scrollTo({top:0,behavior:"instant"}); return true');
+      const nativeScan = controls();
+      const version = nativeScan.elements.find((element) => element.id === 'native-choice');
       assert.deepEqual(version.options, [
         { label: 'Old version', value: 'old' },
         { label: 'Next version', value: 'next' },
@@ -272,6 +302,7 @@ async function runFriction() {
       }
 
       tabs.push(ok(['open', new URL('/screenshot', url).href, '--background']).result.tabId);
+      ok(['use', String(tabs[tabs.length - 1]), '--focus']);
       ok([
         'wait',
         JSON.stringify({
@@ -318,6 +349,8 @@ async function runFriction() {
         batchStopsOnFailure: true,
         browserUploadEventPairs: 3,
         independentConcurrentTabs: 2,
+        unlinkedPortalSelection: true,
+        cssSmoothScrollSelection: true,
       };
     },
     async () => {

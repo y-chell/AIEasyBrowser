@@ -46,7 +46,8 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         };
       }
 
-      element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+      // Override CSS smooth scrolling before measuring or hit testing the target.
+      element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
       // Get element information
       const rect = element.getBoundingClientRect();
       const elementInfo = {
@@ -82,7 +83,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         if (!el || el.tagName === 'SELECT') return false;
         const role = String(el.getAttribute?.('role') || '').toLowerCase();
         const popup = String(el.getAttribute?.('aria-haspopup') || '').toLowerCase();
-        return role === 'listbox' || role === 'combobox' || popup === 'listbox';
+        return role === 'listbox' || role === 'combobox' || popup === 'listbox' || popup === 'true';
       };
       const isFillable = (el) =>
         validTags.includes(el.tagName) || isEditor(el) || (selectOption && isCustomSelect(el));
@@ -195,7 +196,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
               elementInfo,
             };
           }
-          element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+          element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
           element.focus();
           element.value = matches[0].value;
           element.selectedIndex = options.indexOf(matches[0]);
@@ -216,27 +217,35 @@ if (window.__FILL_HELPER_INITIALIZED__) {
           .filter(Boolean)
           .flatMap((raw) => String(raw).split(/\s+/));
         const selfListbox = element.getAttribute('role') === 'listbox';
-        if (!selfListbox && ids.length === 0)
+        const opensPortal = !selfListbox && ids.length === 0;
+        if (opensPortal && element.getAttribute('aria-expanded') !== 'false')
           return {
             error:
-              'NOT_INTERACTABLE: dropdown needs aria-controls or aria-owns linking its listbox',
+              'NOT_INTERACTABLE: unlinked dropdown must be closed (aria-expanded="false"); close it and scan again, or provide aria-controls/aria-owns',
             elementInfo,
           };
+        // An unlinked portal belongs to this operation only if it becomes visible
+        // after opening this trigger. Never pick a pre-existing page listbox.
+        const visibleListboxes = () =>
+          Array.from(root.querySelectorAll('[role="listbox"]')).filter(isElementVisible);
+        const existingListboxes = opensPortal ? new Set(visibleListboxes()) : null;
         const findListboxes = () =>
           selfListbox
             ? [element]
-            : [
-                ...new Set(
-                  ids
-                    .map((id) => root.getElementById(id))
-                    .filter((target) => target?.getAttribute('role') === 'listbox'),
-                ),
-              ];
+            : opensPortal
+              ? visibleListboxes().filter((popup) => !existingListboxes.has(popup))
+              : [
+                  ...new Set(
+                    ids
+                      .map((id) => root.getElementById(id))
+                      .filter((target) => target?.getAttribute('role') === 'listbox'),
+                  ),
+                ];
         let listboxes = findListboxes();
         if (listboxes.length > 1)
           return { error: 'NOT_INTERACTABLE: dropdown links multiple listboxes', elementInfo };
         if (!selfListbox && (!listboxes[0] || !isElementVisible(listboxes[0]))) {
-          element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+          element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
           element.click();
         }
         // After opening, errors are deliberately not precondition errors: the page
@@ -247,7 +256,11 @@ if (window.__FILL_HELPER_INITIALIZED__) {
           if (listboxes.length > 1)
             return { error: 'Dropdown links multiple listboxes; inspect the opened dropdown' };
           const listbox = listboxes[0];
-          if (listbox && isElementVisible(listbox)) {
+          if (
+            listbox &&
+            isElementVisible(listbox) &&
+            (!opensPortal || element.getAttribute('aria-expanded') === 'true')
+          ) {
             const matches = Array.from(listbox.querySelectorAll('[role="option"]')).filter(
               (option) => {
                 const labelIds = (option.getAttribute('aria-labelledby') || '')
@@ -276,7 +289,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
               };
             if (matches.length === 1) {
               const option = matches[0];
-              option.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+              option.scrollIntoView({ behavior: 'instant', block: 'nearest' });
               if (!option.isConnected || !isElementVisible(option))
                 return {
                   error:
@@ -292,7 +305,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
           }
           if (Date.now() >= deadline)
             return {
-              error: `No enabled option "${value}" appeared in the linked listbox; inspect the dropdown before retrying`,
+              error: `No enabled option "${value}" appeared in the dropdown listbox; inspect the dropdown before retrying`,
             };
           await new Promise((resolve) => setTimeout(resolve, 50));
         }
@@ -306,7 +319,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
       }
 
       // Scroll element into view
-      element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+      element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
 
       const editingHost = isEditor(element);
       element.focus();

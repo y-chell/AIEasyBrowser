@@ -822,6 +822,28 @@
   }
 
   function itemContext(el) {
+    // Component libraries often render an unassociated label beside a custom
+    // trigger. Accept it only in a small field containing this one control.
+    if (el.matches('input,textarea,select,[aria-haspopup],[role="combobox"]')) {
+      let field = el.parentElement;
+      for (let depth = 0; field && depth < 2; depth++, field = field.parentElement) {
+        if (field.matches('body,form,fieldset,nav,header,aside,footer')) break;
+        const labels = Array.from(field.querySelectorAll('label')).filter(
+          (label) =>
+            (!label.getAttribute('for') || label.getAttribute('for') === el.id) &&
+            !includesEditorText(label) &&
+            !label.querySelector('input,textarea,select') &&
+            !label.closest('[aria-hidden="true"]') &&
+            isVisible(label),
+        );
+        if (labels.length !== 1) continue;
+        const controls = Array.from(field.querySelectorAll(COMPACT_ELEMENT_SELECTOR));
+        if (controls.length === 1 && controls[0] === el) {
+          const text = normalizeText(labels[0].textContent || '');
+          if (text && text.length <= 80) return text;
+        }
+      }
+    }
     // Disambiguate repeated actions without returning an entire card or form value.
     for (let row = el.parentElement; row; row = row.parentElement) {
       if (
@@ -1022,7 +1044,7 @@
         }
         if (
           current.matches(
-            'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]',
+            'dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="listbox"], [role="menu"]',
           )
         ) {
           inDialog = true;

@@ -8,6 +8,9 @@
         font: 14px sans-serif;
         margin: 12px;
       }
+      html {
+        scroll-behavior: smooth;
+      }
       #buttons {
         display: grid;
         grid-template-columns: repeat(12, 65px);
@@ -53,12 +56,22 @@
         >Choose region</button
       >
       <button id="blocked" disabled>Blocked button</button>
+      <button id="portal-dropdown" aria-haspopup="true" aria-expanded="false"
+        >Choose portal region</button
+      >
     </p>
     <div id="choices" role="listbox" hidden></div>
     <p id="selected" role="status">Not selected</p>
     <input id="upload" type="file" />
     <input id="reset-upload" type="file" />
     <input id="detach-upload" type="file" />
+    <div style="margin-top: 1600px">
+      <label for="below-fold">Below fold</label>
+      <select id="below-fold"
+        ><option value="old">Old</option
+        ><option value="next">Next</option></select
+      >
+    </div>
     <script>
       window.counts = Array(48).fill(0);
       window.opens = 0;
@@ -90,6 +103,22 @@
             document.querySelector('#dropdown').setAttribute('aria-expanded', 'false');
           };
         }, 80);
+      };
+      document.querySelector('#portal-dropdown').onclick = (event) => {
+        const trigger = event.currentTarget;
+        trigger.setAttribute('aria-expanded', 'true');
+        const rect = trigger.getBoundingClientRect();
+        const popup = document.createElement('div');
+        popup.setAttribute('role', 'listbox');
+        popup.style.cssText = `position:fixed;top:${rect.bottom}px;left:${rect.left}px;background:white;z-index:10`;
+        popup.innerHTML =
+          '<div role="option">Portal east</div><div role="option">Portal west</div>';
+        popup.onclick = (event) => {
+          trigger.textContent = event.target.textContent;
+          trigger.setAttribute('aria-expanded', 'false');
+          popup.remove();
+        };
+        document.body.append(popup);
       };
       for (const input of document.querySelectorAll('input[type="file"]')) {
         for (const type of ['input', 'change'])

@@ -478,7 +478,7 @@ export function registerBrowserCommands(program: Command): void {
   actionOptions(
     program
       .command('select <ref> <value>')
-      .description('Select an exact option value or label in a native or linked ARIA dropdown'),
+      .description('Select an exact option value or label in a native or ARIA dropdown'),
   ).action((ref, value, _options, command) => act(command, [{ op: 'select', ref, value }]));
   actionOptions(
     program
