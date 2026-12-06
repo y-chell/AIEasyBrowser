@@ -3,6 +3,13 @@ import type { ToolResult } from '@/common/tool-handler';
 import { ERROR_MESSAGES } from '@/common/constants';
 import { getRefTargetFrameId } from '@/utils/ref-target-store';
 
+export class ContentScriptError extends Error {
+  constructor(readonly response: Record<string, any>) {
+    super(String(response.error));
+    this.name = 'ContentScriptError';
+  }
+}
+
 /**
  * Base class for browser tool executors
  */
@@ -73,7 +80,7 @@ export abstract class BaseBrowserToolExecutor implements ToolExecutor {
           : await chrome.tabs.sendMessage(tabId, message);
 
       if (response && response.error) {
-        throw new Error(String(response.error));
+        throw new ContentScriptError(response);
       }
 
       return response;

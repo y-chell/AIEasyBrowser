@@ -22,6 +22,8 @@ const storageTemplate = fs.readFileSync(path.join(__dirname, 'cli-storage.html')
 const storageChild = fs.readFileSync(path.join(__dirname, 'cli-storage-child.html'), 'utf8');
 const storageApp = fs.readFileSync(path.join(__dirname, 'cli-storage-app.js'), 'utf8');
 const fixture = (name) => fs.readFileSync(path.join(__dirname, name), 'utf8');
+const navigationTemplate = fixture('cli-navigation.html');
+let navigationGeneration = 0;
 // One line, so the used and unused lengths in the acceptance are exact.
 const PROFILE_CSS =
   '.profile-used{font-weight:bold}.profile-unused-a{color:green}.profile-unused-b{margin:3px}';
@@ -70,6 +72,22 @@ const server = http.createServer((request, response) => {
   const url = new URL(request.url || '/', 'http://127.0.0.1');
   if (url.pathname === '/favicon.ico') {
     response.writeHead(204).end();
+    return;
+  }
+  if (request.method === 'GET' && url.pathname === '/navigation') {
+    if (url.searchParams.has('redirect')) {
+      response.writeHead(302, { Location: '/navigation?destination=1' }).end();
+      return;
+    }
+    const body = navigationTemplate.replaceAll('@@GENERATION@@', String(++navigationGeneration));
+    // The old document remains usable while this same-URL response is pending.
+    setTimeout(() => {
+      response.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      response.end(body);
+    }, 200);
     return;
   }
   if (request.method === 'GET' && url.pathname === '/scripts-bundle.js') {

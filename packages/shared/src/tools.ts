@@ -971,6 +971,18 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
           description:
             'Refresh the current active tab instead of navigating to a URL. When true, the url parameter is ignored. Defaults to false',
         },
+        waitForCommit: {
+          type: 'boolean',
+          description:
+            'Observe a top-frame navigation commit before returning (default false); does not prove site readiness. URL reuse does not request a new navigation.',
+        },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 120000,
+          description:
+            'Commit observation budget in milliseconds when waitForCommit is true, default 10000.',
+        },
       },
       required: [],
     },

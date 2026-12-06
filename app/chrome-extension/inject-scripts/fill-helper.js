@@ -212,6 +212,25 @@ if (window.__FILL_HELPER_INITIALIZED__) {
 
         if (!isCustomSelect(element))
           return { error: 'NOT_INTERACTABLE: select target is not a dropdown', elementInfo };
+        const hiddenDropdownFailure = (inputDispatched) => {
+          if (!document.hidden) return null;
+          const guidance = inputDispatched
+            ? 'The dropdown was opened before the page became hidden. Show the actual tab and inspect its state before another action.'
+            : 'Show the actual tab with use --focus, verify page visibility, and scan again before selecting. Hidden pages can pause dropdown animations.';
+          return {
+            error: `PAGE_HIDDEN: ${guidance}`,
+            code: 'PAGE_HIDDEN',
+            inputDispatched,
+            pageVisibility: {
+              hidden: document.hidden,
+              visibilityState: document.visibilityState,
+              hasFocus: document.hasFocus(),
+            },
+            guidance,
+          };
+        };
+        const hidden = hiddenDropdownFailure(false);
+        if (hidden) return hidden;
         const root = element.getRootNode();
         const ids = [element.getAttribute?.('aria-controls'), element.getAttribute?.('aria-owns')]
           .filter(Boolean)
@@ -244,14 +263,18 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         let listboxes = findListboxes();
         if (listboxes.length > 1)
           return { error: 'NOT_INTERACTABLE: dropdown links multiple listboxes', elementInfo };
+        let inputDispatched = false;
         if (!selfListbox && (!listboxes[0] || !isElementVisible(listboxes[0]))) {
           element.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+          inputDispatched = true;
           element.click();
         }
         // After opening, errors are deliberately not precondition errors: the page
         // has already changed and the caller must observe before another mutation.
         const deadline = Date.now() + 2000;
         while (true) {
+          const hidden = hiddenDropdownFailure(inputDispatched);
+          if (hidden) return hidden;
           listboxes = findListboxes();
           if (listboxes.length > 1)
             return { error: 'Dropdown links multiple listboxes; inspect the opened dropdown' };

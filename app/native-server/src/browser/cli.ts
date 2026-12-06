@@ -392,15 +392,24 @@ export function registerBrowserCommands(program: Command): void {
     );
   program
     .command('open <url>')
-    .description('Open/reuse a URL; does not assert site readiness')
+    .description('Open/reuse a URL; --expect waits for readiness and returns a fresh scan')
     .option('--current', 'Navigate the selected tab instead of opening/reusing another tab')
     .option('--background', 'Do not activate the tab or focus its window')
+    .option(
+      '--expect <json>',
+      'After navigation commits, wait for this condition (JSON or @file/@-)',
+    )
+    .option('--no-scan', 'Omit the scan after --expect')
+    .option('--selector <css>', 'Scan one unique top-frame container after --expect')
     .action((url, options, command) =>
       run(command, {
         command: 'open',
         url,
         current: Boolean(options.current),
         background: Boolean(options.background),
+        ...(options.expect ? { expect: parseCliJson(options.expect) } : {}),
+        scan: options.scan,
+        selector: options.selector,
       }),
     );
   program

@@ -52,6 +52,54 @@ async function parse(argv: string[]) {
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
+  test.each([true, false])(
+    'open forwards readiness options in one request and records scan truncation: %s',
+    async (truncated) => {
+      fetchMock.mockResolvedValue(
+        new Response(
+          JSON.stringify({ ok: true, result: { actionStatus: 'completed', page: { truncated } } }),
+        ),
+      );
+      const before = new Set(readUsage().records.map((row) => row.requestId));
+      expect(
+        await parse([
+          'open',
+          'https://fixture.test/new',
+          '--background',
+          '--expect',
+          '{"kind":"element","selector":"#ready"}',
+          '--selector',
+          'main',
+        ]),
+      ).toMatchObject({
+        command: 'open',
+        background: true,
+        scan: true,
+        expect: { kind: 'element', selector: '#ready' },
+        selector: 'main',
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(readUsage().records.filter((row) => !before.has(row.requestId))).toEqual([
+        expect.objectContaining({
+          tool: 'open',
+          checkRequested: true,
+          truncated,
+          actionStatus: 'completed',
+        }),
+      ]);
+    },
+  );
+  test('open --no-scan only waits for its explicit condition', async () => {
+    expect(
+      await parse([
+        'open',
+        'https://fixture.test/new',
+        '--expect',
+        '{"kind":"text","text":"Ready"}',
+        '--no-scan',
+      ]),
+    ).toMatchObject({ command: 'open', scan: false, expect: { kind: 'text', text: 'Ready' } });
+  });
   test('table is one bounded read request and records output truncation separately from scans', async () => {
     fetchMock.mockResolvedValue(
       new Response(

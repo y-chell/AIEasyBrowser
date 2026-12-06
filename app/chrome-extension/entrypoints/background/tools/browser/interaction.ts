@@ -1,5 +1,5 @@
 import { createErrorResponse, ToolResult } from '@/common/tool-handler';
-import { BaseBrowserToolExecutor } from '../base-browser';
+import { BaseBrowserToolExecutor, ContentScriptError } from '../base-browser';
 import type { BrowserToolExecutionContext } from '../browser-session-context';
 import { TOOL_NAMES } from 'aieasybrowser-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
@@ -368,6 +368,12 @@ class FillTool extends BaseBrowserToolExecutor {
       };
     } catch (error) {
       console.error('Error in fill operation:', error);
+      if (error instanceof ContentScriptError && error.response.code === 'PAGE_HIDDEN') {
+        return {
+          ...createErrorResponse(error.message, 'PAGE_HIDDEN'),
+          structuredContent: { ...error.response, success: false },
+        };
+      }
       return createErrorResponse(
         `Error filling element: ${error instanceof Error ? error.message : String(error)}`,
       );

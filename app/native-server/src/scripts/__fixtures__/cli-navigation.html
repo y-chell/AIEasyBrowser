@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head
+    ><meta charset="utf-8" /><title>Navigation readiness</title></head
+  >
+  <body>
+    <main id="content"><p>Generation @@GENERATION@@</p></main>
+    <script>
+      window.navigationGeneration = @@GENERATION@@;
+      window.clicks = 0;
+      setTimeout(() => {
+        const button = document.createElement('button');
+        button.id = 'ready';
+        button.textContent = 'Ready action';
+        button.onclick = () => { window.clicks++; };
+        document.querySelector('main').append(button);
+      }, 120);
+    </script>
+  </body>
+</html>

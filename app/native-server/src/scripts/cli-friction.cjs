@@ -174,6 +174,12 @@ async function runFriction() {
         const failure = assertFailure(runCli(name, ['scan', '--selector', selector]), selector);
         assert.equal(failure.error.code, code);
       }
+      const focusedControls = ok(['use', String(tabs[1]), '--focus']).result;
+      assert.equal(
+        focusedControls.focusVerification.renderingReady,
+        true,
+        'custom dropdowns require a visible test tab',
+      );
       ok([
         'select',
         findRef(controls().elements, 'portal-dropdown'),

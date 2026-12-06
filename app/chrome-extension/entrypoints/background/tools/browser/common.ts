@@ -3,6 +3,7 @@ import { BaseBrowserToolExecutor } from '../base-browser';
 import type { BrowserToolExecutionContext } from '../browser-session-context';
 import { TOOL_NAMES } from 'aieasybrowser-shared';
 import { focusTabAndVerify } from '@/utils/page-visibility';
+import { withNavigationCommit } from './navigation-commit';
 
 // Default window dimensions
 const DEFAULT_WINDOW_WIDTH = 1280;
@@ -17,6 +18,8 @@ interface NavigateToolParams {
   tabId?: number;
   windowId?: number;
   background?: boolean; // when true, do not activate tab or focus window
+  waitForCommit?: boolean;
+  timeoutMs?: number;
 }
 
 const WEB_URL_SCHEMES = new Set(['http:', 'https:']);
@@ -175,6 +178,21 @@ class NavigateTool extends BaseBrowserToolExecutor {
     args: NavigateToolParams,
     executionContext?: BrowserToolExecutionContext,
   ): Promise<ToolResult> {
+    return args.waitForCommit
+      ? withNavigationCommit(
+          (arm) => this.navigate(args, executionContext, arm),
+          args.timeoutMs ?? 10000,
+          executionContext?.signal,
+          args.refresh ? undefined : args.url,
+        )
+      : this.navigate(args, executionContext);
+  }
+
+  private async navigate(
+    args: NavigateToolParams,
+    executionContext?: BrowserToolExecutionContext,
+    arm: (previousUrl?: string) => void = () => {},
+  ): Promise<ToolResult> {
     const {
       newWindow = false,
       width,
@@ -203,6 +221,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         // Get target tab (explicit or active in provided window)
         const targetTab = explicitTab || (await this.getActiveTabOrThrowInWindow(windowId));
         if (!targetTab.id) return createErrorResponse('No target tab found to refresh');
+        arm();
         await chrome.tabs.reload(targetTab.id);
 
         console.log(`Refresh requested for tab ID: ${targetTab.id}`);
@@ -234,6 +253,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
           focusWindow: background !== true,
         });
 
+        arm(targetTab.url);
         if (url === 'forward') {
           await chrome.tabs.goForward(targetTab.id);
           console.log(`Forward navigation requested in tab ID: ${targetTab.id}`);
@@ -340,6 +360,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         // An explicit target always requests navigation, including the same URL.
         // Matching an existing tab by URL only reuses it without navigating.
         if (explicitTab && typeof explicitTab.id === 'number') {
+          arm(explicitTab.url);
           await chrome.tabs.update(explicitTab.id, { url: normalizedUrl });
         }
         // Optionally bring to foreground based on background flag
@@ -366,6 +387,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         console.log('Opening URL in a new window.');
 
         // Create new window
+        arm();
         const newWindow = await chrome.windows.create({
           url: normalizedUrl,
           width: typeof width === 'number' ? width : DEFAULT_WINDOW_WIDTH,
@@ -390,6 +412,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
         if (targetWindow && targetWindow.id !== undefined) {
           console.log(`Found target Window ID: ${targetWindow.id}`);
 
+          arm();
           const newTab = await chrome.tabs.create({
             url: normalizedUrl,
             windowId: targetWindow.id,
@@ -410,6 +433,7 @@ class NavigateTool extends BaseBrowserToolExecutor {
           // Fall back to opening in a new window
           console.warn('No last focused window found, falling back to creating a new window.');
 
+          arm();
           const fallbackWindow = await chrome.windows.create({
             url: normalizedUrl,
             width: DEFAULT_WINDOW_WIDTH,

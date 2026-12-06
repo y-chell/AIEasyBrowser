@@ -132,7 +132,7 @@ export function recordUsage(
   const scan =
     payload.command === 'scan'
       ? result
-      : payload.command === 'act' || payload.command === 'wait'
+      : payload.command === 'act' || payload.command === 'wait' || payload.command === 'open'
         ? object(result.page)
         : {};
   const phase = usageRecordSchema.shape.phase.safeParse(response.phase);

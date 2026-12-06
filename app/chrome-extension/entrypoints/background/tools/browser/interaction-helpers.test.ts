@@ -64,6 +64,9 @@ function helper(kind: 'click' | 'fill') {
     addRange: vi.fn(),
   };
   const document = {
+    hidden: false,
+    visibilityState: 'visible',
+    hasFocus: () => true,
     activeElement: target,
     getSelection: () => selection,
     createRange: () => ({ selectNodeContents: vi.fn() }),
@@ -112,6 +115,45 @@ function helper(kind: 'click' | 'fill') {
 }
 
 describe('injected interaction preconditions', () => {
+  test.each(['combobox', 'portal', 'listbox'])(
+    'rejects hidden custom %s before opening',
+    async (kind) => {
+      const f = helper('fill');
+      f.document.hidden = true;
+      f.document.visibilityState = 'hidden';
+      f.target.attrs =
+        kind === 'portal' ? { 'aria-haspopup': 'true', 'aria-expanded': 'false' } : { role: kind };
+      expect(await f.request({ ref: 'ref_1', value: 'Next', selectOption: true })).toMatchObject({
+        code: 'PAGE_HIDDEN',
+        inputDispatched: false,
+        pageVisibility: { hidden: true },
+      });
+      expect(f.target.click).not.toHaveBeenCalled();
+      expect(f.target.events).toEqual([]);
+    },
+  );
+  test('preserves uncertain input state if the tab hides while the dropdown opens', async () => {
+    const f = helper('fill');
+    f.target.attrs = { role: 'combobox', 'aria-controls': 'choices' };
+    f.target.click.mockImplementation(() => {
+      f.document.hidden = true;
+    });
+    expect(await f.request({ ref: 'ref_1', value: 'Next', selectOption: true })).toMatchObject({
+      code: 'PAGE_HIDDEN',
+      inputDispatched: true,
+    });
+    expect(f.target.click).toHaveBeenCalledOnce();
+  });
+  test('keeps native select usable in a hidden tab without opening a menu', async () => {
+    const f = helper('fill');
+    f.document.hidden = true;
+    Object.assign(f.target, { tagName: 'SELECT', options: [{ value: 'next', label: 'Next' }] });
+    expect((await f.request({ ref: 'ref_1', value: 'Next', selectOption: true })).success).toBe(
+      true,
+    );
+    expect(f.target.value).toBe('next');
+    expect(f.target.click).not.toHaveBeenCalled();
+  });
   test('dispatches one click for a connected visible unique target', async () => {
     const fixture = helper('click');
     expect((await fixture.request({ ref: 'ref_1' })).success).toBe(true);

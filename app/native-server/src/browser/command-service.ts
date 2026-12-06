@@ -106,9 +106,13 @@ function decodeToolResult(result: BrowserToolResult, toolName: string): unknown 
             pageVisibility: payload.pageVisibility,
             ...(payload.elementState ? { elementState: payload.elementState } : {}),
             ...(payload.guidance ? { guidance: payload.guidance } : {}),
-            ...(payload.inputDispatched === false ? { inputDispatched: false } : {}),
+            ...(typeof payload.inputDispatched === 'boolean'
+              ? { inputDispatched: payload.inputDispatched }
+              : {}),
           }
         : undefined;
+    if (toolName === 'chrome_navigate' && isRecord(payload) && isRecord(payload.navigation))
+      details = { ...details, navigation: payload.navigation };
     if (
       isRecord(payload) &&
       (toolName === 'chrome_cdp_command' || toolName === 'chrome_cdp_batch')
@@ -652,22 +656,80 @@ export class BrowserCommandService {
         };
       }
       case 'open': {
+        if (command.selector && (!command.expect || !command.scan))
+          throw new BrowserCommandError(
+            'INVALID_ARGUMENT',
+            '--selector requires --expect and a scan',
+          );
         const tabId = command.current ? this.target(session) : undefined;
         this.invalidate(session);
         delete session.scanOptions.selector;
         state.actionStatus = 'unknown';
-        const opened = await this.invoke(
-          session,
-          'chrome_navigate',
-          { url: command.url, tabId, background: command.background },
-          signal,
-        );
+        let opened;
+        try {
+          opened = await this.invoke(
+            session,
+            'chrome_navigate',
+            {
+              url: command.url,
+              tabId,
+              background: command.background,
+              ...(command.expect ? { waitForCommit: true, timeoutMs: waitBudget() } : {}),
+            },
+            signal,
+          );
+        } catch (error) {
+          const navigation =
+            error instanceof BrowserCommandError ? error.details?.navigation : undefined;
+          if (isRecord(navigation) && Number.isInteger(navigation.tabId)) {
+            session.tabId = navigation.tabId;
+            state.actionStatus = 'completed';
+            state.completed = 1;
+          }
+          throw error;
+        }
         state.actionStatus = 'completed';
         state.completed = 1;
         if (!Number.isInteger(opened?.tabId))
           throw new BrowserCommandError('INVALID_RESULT', 'Navigation returned no tabId');
         session.tabId = opened.tabId;
-        return { ...opened, actionStatus: state.actionStatus };
+        if (!command.expect) return { ...opened, actionStatus: state.actionStatus };
+        try {
+          if (!['committed', 'not_requested'].includes(opened.navigationStatus))
+            throw new BrowserCommandError(
+              'INVALID_RESULT',
+              'Navigation did not confirm a commit or explicit URL reuse',
+            );
+          state.phase = 'expect';
+          const expectation = await this.invoke(
+            session,
+            'chrome_wait_for',
+            { tabId: opened.tabId, frameId: 0, condition: command.expect, timeoutMs: waitBudget() },
+            signal,
+          );
+          state.phase = 'scan';
+          const page = command.scan
+            ? await this.scan(session, signal, {
+                limit: 40,
+                text: 10,
+                frameId: 0,
+                selector: command.selector,
+              })
+            : undefined;
+          return {
+            ...opened,
+            actionStatus: state.actionStatus,
+            expectation,
+            ...(page ? { page } : {}),
+          };
+        } catch (error) {
+          if (error instanceof BrowserCommandError)
+            throw new BrowserCommandError(error.code, error.message, {
+              ...error.details,
+              navigation: opened,
+            });
+          throw error;
+        }
       }
       case 'scan':
         return this.scan(session, signal, {

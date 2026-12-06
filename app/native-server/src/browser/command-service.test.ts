@@ -126,7 +126,12 @@ beforeEach(() => {
     if (name === 'chrome_scan_compact') return success(scanFixture(args.tabId));
     if (name === 'chrome_health') return success({ schema: { toolCount: 39 } });
     if (name === 'chrome_navigate')
-      return success({ success: true, tabId: args.tabId ?? 20, url: args.url });
+      return success({
+        success: true,
+        tabId: args.tabId ?? 20,
+        url: args.url,
+        ...(args.waitForCommit ? { navigationStatus: 'committed' } : {}),
+      });
     if (name === 'chrome_javascript') return success({ ok: true, output: 'evaluated' });
     return success({ success: true, passed: true });
   };
@@ -369,6 +374,177 @@ describe('combined input, expectation and optional view', () => {
 });
 
 describe('named CLI browser workflows', () => {
+  test('open waits after commit and scans the returned tab in one workflow', async () => {
+    const oldRef = await selectedScan();
+    send.mockClear();
+    const result = await run({
+      command: 'open',
+      url: 'https://fixture.test/new',
+      background: true,
+      expect: { kind: 'element', selector: '#ready' },
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      result: {
+        tabId: 20,
+        actionStatus: 'completed',
+        expectation: { passed: true },
+        page: { tabId: 20 },
+      },
+    });
+    expect(send.mock.calls.map(([payload]) => payload.name)).toEqual([
+      'chrome_navigate',
+      'chrome_wait_for',
+      'chrome_scan_compact',
+    ]);
+    expect(send.mock.calls[0][0].args).toMatchObject({
+      waitForCommit: true,
+      timeoutMs: expect.any(Number),
+    });
+    expect(send.mock.calls[1][0].args).toMatchObject({ tabId: 20, frameId: 0 });
+    expect(send.mock.calls[2][0].args).toMatchObject({ tabId: 20, frameId: 0 });
+    expect(await run({ command: 'act', actions: [{ op: 'click', ref: oldRef }] })).toMatchObject({
+      error: { code: 'STALE_REF' },
+    });
+  });
+  test('open supports a scoped scan and --no-scan does not scan', async () => {
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact'
+        ? success({ ...scanFixture(20), scope: { selector: 'main', frameId: 0 } })
+        : defaultReply(payload),
+    );
+    const result = await run({
+      command: 'open',
+      url: 'https://fixture.test/new',
+      expect: { kind: 'text', text: 'Ready' },
+      selector: 'main',
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      result: { page: { scope: { selector: 'main', frameId: 0 } } },
+    });
+    send.mockClear();
+    expect(
+      await run({
+        command: 'open',
+        url: 'https://fixture.test/new',
+        expect: { kind: 'text', text: 'Ready' },
+        scan: false,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(send.mock.calls.map(([payload]) => payload.name)).toEqual([
+      'chrome_navigate',
+      'chrome_wait_for',
+    ]);
+  });
+  test.each(['expect', 'scan'])(
+    'a failed open %s keeps the target and completed navigation',
+    async (phase) => {
+      send.mockImplementation(async (payload) =>
+        payload.name === (phase === 'expect' ? 'chrome_wait_for' : 'chrome_scan_compact')
+          ? success({ success: false, code: 'TIMEOUT', error: 'TIMEOUT: fixture' })
+          : defaultReply(payload),
+      );
+      expect(
+        await run({
+          command: 'open',
+          url: 'https://fixture.test/new',
+          expect: { kind: 'text', text: 'Ready' },
+        }),
+      ).toMatchObject({
+        ok: false,
+        phase,
+        actionStatus: 'completed',
+        completed: 1,
+        error: { code: 'TIMEOUT', details: { navigation: { tabId: 20 } } },
+      });
+      expect((await run({ command: 'session' })).result).toMatchObject({ tabId: 20 });
+      expect(
+        send.mock.calls.filter(([payload]) => payload.name === 'chrome_navigate'),
+      ).toHaveLength(1);
+    },
+  );
+  test('a commit timeout retains a newly created tab without retrying navigation', async () => {
+    send.mockResolvedValueOnce(
+      success({
+        success: false,
+        code: 'TIMEOUT',
+        error: 'TIMEOUT: commit not observed',
+        navigation: { tabId: 21, navigationStatus: 'requested' },
+      }),
+    );
+    expect(
+      await run({
+        command: 'open',
+        url: 'https://fixture.test/new',
+        expect: { kind: 'text', text: 'Ready' },
+      }),
+    ).toMatchObject({
+      ok: false,
+      phase: 'open',
+      actionStatus: 'completed',
+      completed: 1,
+      error: { details: { navigation: { tabId: 21 } } },
+    });
+    expect((await run({ command: 'session' })).result).toMatchObject({ tabId: 21 });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  test('does not check or scan an unconfirmed navigation from a stale extension', async () => {
+    send.mockResolvedValueOnce(
+      success({ success: true, tabId: 20, navigationStatus: 'requested' }),
+    );
+    expect(
+      await run({
+        command: 'open',
+        url: 'https://fixture.test/new',
+        expect: { kind: 'text', text: 'Ready' },
+      }),
+    ).toMatchObject({
+      ok: false,
+      actionStatus: 'completed',
+      error: { code: 'INVALID_RESULT', details: { navigation: { tabId: 20 } } },
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  test.each([
+    { selector: 'main' },
+    { selector: 'main', expect: { kind: 'text', text: 'Ready' }, scan: false },
+  ])('rejects unusable open scan options before navigation: %j', async (options) => {
+    expect(
+      await run({ command: 'open', url: 'https://fixture.test/new', ...options }),
+    ).toMatchObject({
+      ok: false,
+      error: { code: 'INVALID_ARGUMENT' },
+      actionStatus: 'not_started',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  test.each([false, true])(
+    'hidden dropdown input state reaches act unchanged: %s',
+    async (inputDispatched) => {
+      const ref = await selectedScan();
+      send.mockResolvedValueOnce(
+        success({
+          success: false,
+          code: 'PAGE_HIDDEN',
+          error: 'PAGE_HIDDEN: fixture',
+          inputDispatched,
+          pageVisibility: { hidden: true },
+        }),
+      );
+      expect(
+        await run({ command: 'act', actions: [{ op: 'select', ref, value: 'Next' }] }),
+      ).toMatchObject({
+        ok: false,
+        actionStatus: inputDispatched ? 'unknown' : 'not_started',
+        completed: 0,
+        error: {
+          code: 'PAGE_HIDDEN',
+          details: { inputDispatched, pageVisibility: { hidden: true } },
+        },
+      });
+    },
+  );
   test('acquires display activity before dispatch and leaves metadata commands local', async () => {
     await run({ command: 'describe', tool: 'chrome_screenshot' });
     await run({ command: 'tools', query: 'screenshot' });
