@@ -406,6 +406,7 @@ export function registerBrowserCommands(program: Command): void {
   program
     .command('scan')
     .description('Return bounded page information and versioned refs')
+    .option('--selector <css>', 'Scan one unique container in --frame (default: top frame)')
     .option(
       '--limit <n>',
       'Global element limit, 1..200',
@@ -424,6 +425,7 @@ export function registerBrowserCommands(program: Command): void {
     .action((options, command) =>
       run(command, {
         command: 'scan',
+        selector: options.selector,
         limit: options.limit,
         text: options.text,
         frameId: options.frame,

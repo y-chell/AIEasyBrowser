@@ -12,6 +12,7 @@ const scanOptions = {
   limit: z.number().int().min(1).max(200).default(40),
   text: z.number().int().min(0).max(80).default(10),
   frameId: frameId.optional(),
+  selector: z.string().trim().min(1).max(2048).optional(),
 };
 const stringCondition = {
   value: z.string().min(1),
@@ -166,7 +167,7 @@ export type BrowserCommand = z.infer<typeof browserCommandSchema>;
 export type BrowserAction = z.infer<typeof browserActionSchema>;
 export type ScanOptions = Pick<
   Extract<BrowserCommand, { command: 'scan' }>,
-  'limit' | 'text' | 'frameId'
+  'limit' | 'text' | 'frameId' | 'selector'
 >;
 export type ActionStatus = 'not_started' | 'completed' | 'partial' | 'unknown';
 

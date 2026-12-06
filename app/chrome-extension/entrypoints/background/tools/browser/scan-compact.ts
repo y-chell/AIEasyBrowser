@@ -14,6 +14,7 @@ interface ScanCompactParams {
   tabId?: number;
   windowId?: number;
   frameId?: number;
+  selector?: string;
   maxElements?: number;
   maxTextBlocks?: number;
   includeTextBlocks?: boolean;
@@ -29,6 +30,7 @@ interface FrameDescriptor {
 
 interface ScanCompactResponse {
   success: boolean;
+  scope?: { selector?: string };
   error?: string;
   title?: string;
   url?: string;
@@ -101,9 +103,17 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
     const includeTextBlocks = args?.includeTextBlocks !== false;
     const includeIframes = args?.includeIframes !== false;
     const includeCoordinates = args?.includeCoordinates !== false;
+    const selector = args?.selector?.trim();
+    if (args?.selector !== undefined && !selector) {
+      return createErrorResponse('SCAN_SCOPE_INVALID: selector must not be empty');
+    }
 
     const requestedFrameId =
-      args?.frameId === undefined ? undefined : this.clampInt(args.frameId, -1, 0, 1_000_000);
+      args?.frameId === undefined
+        ? selector
+          ? 0
+          : undefined
+        : this.clampInt(args.frameId, -1, 0, 1_000_000);
     if (typeof requestedFrameId === 'number' && requestedFrameId < 0) {
       return createErrorResponse(
         `${ERROR_MESSAGES.INVALID_PARAMETERS}: frameId must be a non-negative integer`,
@@ -170,6 +180,7 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
               includeTextBlocks,
               includeIframes,
               includeCoordinates,
+              ...(selector ? { selector } : {}),
             },
             frame.frameId,
             strict ? frame.documentId : undefined,
@@ -179,6 +190,9 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
           if (!response?.success) {
             errors.push(`frame ${frame.frameId}: ${response?.error || 'scan failed'}`);
             continue;
+          }
+          if (selector && response.scope?.selector !== selector) {
+            throw new Error('INVALID_SCAN: page helper did not confirm the requested scope');
           }
 
           const refMap = Array.isArray(response.refMap)
@@ -227,6 +241,7 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
         windowId: tab.windowId,
         title: topFrame.title || tab.title || '',
         url: topFrame.url || tab.url || '',
+        ...(selector ? { scope: { selector, frameId: requestedFrameId } } : {}),
         viewport: topFrame.viewport || null,
         frameCount: frameIds.length,
         framesScanned: scannedFrames.length,

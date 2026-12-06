@@ -199,10 +199,10 @@ function fixture() {
       runtime: { onMessage: { addListener: (callback: typeof listener) => (listener = callback) } },
     },
   });
-  const request = (payload: Record<string, unknown>) => {
+  const request = (payload: Record<string, unknown>, success = true) => {
     let response: any;
     listener(payload, {}, (value) => (response = value));
-    expect(response?.success).toBe(true);
+    expect(response?.success).toBe(success);
     return response;
   };
   const scan = (limit = 40) =>
@@ -225,6 +225,63 @@ function ids(result: any): string[] {
 }
 
 describe('compact scan discovery before truncation', () => {
+  test('scopes controls, text, forms, overlays and iframe summaries to one subtree', () => {
+    const p = fixture();
+    const inside = p.element('section', 'inside');
+    const outside = p.element('section', 'outside');
+    for (const root of [inside, outside]) {
+      const dialog = p.element('dialog', root.id + '-dialog');
+      dialog.attrs.open = '';
+      root.append(
+        p.element('button', root.id + '-button'),
+        p.element('h2', root.id + '-heading'),
+        p.element('form', root.id + '-form'),
+        p.element('iframe', root.id + '-frame'),
+        dialog,
+      );
+    }
+    const host = p.element('div', 'host');
+    p.shadow(host, p.element('button', 'shadow-button'));
+    inside.append(host);
+    p.document.body.append(outside, inside);
+    const result = p.request({ action: 'scanCompact', selector: '#inside' });
+    expect(ids(result)).toContain('inside-button');
+    expect(ids(result)).toContain('shadow-button');
+    expect(JSON.stringify(result)).not.toContain('outside');
+    expect(result.textBlocks.map((block: any) => block.text)).toEqual(['inside-heading']);
+    expect(result.forms).toHaveLength(1);
+    expect(result.overlays).toHaveLength(1);
+    expect(result.iframes).toHaveLength(1);
+    const single = p.request({ action: 'scanCompact', selector: '#inside-button' });
+    expect(ids(single)).toEqual(['inside-button']);
+  });
+  test('does not widen missing, ambiguous or invalid scopes to the document', () => {
+    const p = fixture();
+    p.document.body.append(p.element('section', 'one'), p.element('section', 'two'));
+    for (const [selector, code] of [
+      ['#missing', 'SCAN_SCOPE_NOT_FOUND'],
+      ['section', 'SCAN_SCOPE_AMBIGUOUS'],
+    ]) {
+      const result = p.request({ action: 'scanCompact', selector }, false);
+      expect(result.error).toContain(code);
+      expect(result.elements).toBeUndefined();
+    }
+    p.document.querySelectorAll = () => {
+      throw new SyntaxError('invalid selector');
+    };
+    expect(p.request({ action: 'scanCompact', selector: '[' }, false).error).toContain(
+      'SCAN_SCOPE_INVALID',
+    );
+  });
+  test('an empty or hidden subtree is a successful empty scan, not a whole-page scan', () => {
+    const p = fixture();
+    const root = p.element('section', 'empty');
+    p.document.body.append(p.element('button', 'outside'), root);
+    expect(ids(p.request({ action: 'scanCompact', selector: '#empty' }))).toEqual([]);
+    root.append(p.element('button', 'hidden-button'));
+    root.style.display = 'none';
+    expect(ids(p.request({ action: 'scanCompact', selector: '#empty' }))).toEqual([]);
+  });
   test.each([0, 1, -1])(
     'reads the live select option at index %s instead of the default attribute',
     (selectedIndex) => {

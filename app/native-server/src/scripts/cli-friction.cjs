@@ -157,10 +157,26 @@ async function runFriction() {
       tabs.push(ok(['open', fixture.origin + '/controls', '--background']).result.tabId);
       ok(['wait', '{"kind":"element","selector":"#button-47"}', '--timeout', '5000', '--no-scan']);
       const controls = () => ok(['scan', '--limit', '100', '--text', '0', '--frame', '0']).result;
-      const versionScan = controls();
+      const scoped = ok(['scan', '--selector', '#native-choice', '--text', '0']).result;
+      assert.deepEqual(scoped.scope, { selector: '#native-choice', frameId: 0 });
+      assert.deepEqual(
+        scoped.elements.map((element) => element.id),
+        ['native-choice'],
+      );
+      const scopedSelect = ok(['select', scoped.elements[0].ref, 'Next version']);
+      assert.deepEqual(scopedSelect.result.page.scope, scoped.scope);
+      assert.equal(evaluate('return window.nativeModel'), 'next');
+      for (const [selector, code] of [
+        ['#missing-scope', 'SCAN_SCOPE_NOT_FOUND'],
+        ['button', 'SCAN_SCOPE_AMBIGUOUS'],
+        ['[', 'SCAN_SCOPE_INVALID'],
+      ]) {
+        const failure = assertFailure(runCli(name, ['scan', '--selector', selector]), selector);
+        assert.equal(failure.error.code, code);
+      }
       ok([
         'select',
-        findRef(versionScan.elements, 'portal-dropdown'),
+        findRef(controls().elements, 'portal-dropdown'),
         'Portal west',
         '--expect',
         JSON.stringify({

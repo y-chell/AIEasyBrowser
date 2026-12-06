@@ -559,6 +559,92 @@ describe('named CLI browser workflows', () => {
     });
   });
 
+  test('preserves a verified scan scope through action rescans and clears it on explicit scans', async () => {
+    await run({ command: 'use', tabId: 7 });
+    send.mockImplementation(async (payload) => {
+      if (payload.name !== 'chrome_scan_compact') return defaultReply(payload);
+      return success({
+        ...scanFixture(),
+        ...(payload.args.selector
+          ? { scope: { selector: payload.args.selector, frameId: 0 } }
+          : {}),
+      });
+    });
+    const scan = await run({ command: 'scan', selector: ' main ', limit: 3 });
+    expect(scan).toMatchObject({ ok: true, result: { scope: { selector: 'main', frameId: 0 } } });
+    const ref = (scan.result as any).elements[0].ref;
+    expect(await run({ command: 'act', actions: [{ op: 'click', ref }] })).toMatchObject({
+      ok: true,
+      result: { page: { scope: { selector: 'main', frameId: 0 } } },
+    });
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({ selector: 'main', maxElements: 3 });
+    expect((await run({ command: 'scan' })).result).not.toHaveProperty('scope');
+    expect(send.mock.calls.at(-1)?.[0].args).not.toHaveProperty('selector');
+  });
+
+  test.each([
+    { command: 'use', tabId: 8 },
+    { command: 'open', url: 'https://fixture.test/new' },
+  ])('does not carry a container selector across target selection: %j', async (command) => {
+    await run({ command: 'use', tabId: 7 });
+    send.mockImplementation(async (payload) => {
+      if (payload.name !== 'chrome_scan_compact') return defaultReply(payload);
+      return success({
+        ...scanFixture(payload.args.tabId),
+        ...(payload.args.selector
+          ? { scope: { selector: payload.args.selector, frameId: 0 } }
+          : {}),
+      });
+    });
+    expect((await run({ command: 'scan', selector: 'main' })).ok).toBe(true);
+    expect((await run(command)).ok).toBe(true);
+    expect((await run({ command: 'wait', condition: { kind: 'text', text: 'ready' } })).ok).toBe(
+      true,
+    );
+    expect(send.mock.calls.at(-1)?.[0].args).not.toHaveProperty('selector');
+  });
+
+  test.each([undefined, { selector: 'other', frameId: 0 }, { selector: 'main', frameId: 5 }])(
+    'rejects an unconfirmed scope %j without retaining old refs',
+    async (scope) => {
+      const ref = await selectedScan();
+      send.mockResolvedValue(success({ ...scanFixture(), scope }));
+      expect(await run({ command: 'scan', selector: 'main' })).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_SCAN' },
+      });
+      expect(await run({ command: 'act', actions: [{ op: 'click', ref }] })).toMatchObject({
+        error: { code: 'STALE_REF' },
+        actionStatus: 'not_started',
+      });
+    },
+  );
+
+  test('preserves completed input when its scoped container disappears before the rescan', async () => {
+    await run({ command: 'use', tabId: 7 });
+    send.mockResolvedValueOnce(
+      success({ ...scanFixture(), scope: { selector: 'main', frameId: 0 } }),
+    );
+    const scan = await run({ command: 'scan', selector: 'main' });
+    const ref = (scan.result as any).elements[0].ref;
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact'
+        ? success({
+            success: false,
+            code: 'SCAN_SCOPE_NOT_FOUND',
+            error: 'container does not exist',
+          })
+        : defaultReply(payload),
+    );
+    expect(await run({ command: 'act', actions: [{ op: 'click', ref }] })).toMatchObject({
+      ok: false,
+      phase: 'scan',
+      actionStatus: 'completed',
+      completed: 1,
+      error: { code: 'SCAN_SCOPE_NOT_FOUND' },
+    });
+  });
+
   test.each([
     {
       attrs: {
@@ -982,6 +1068,8 @@ describe('named CLI browser workflows', () => {
   test.each([
     { command: 'scan', limit: 0 },
     { command: 'scan', frameId: -1 },
+    { command: 'scan', selector: ' ' },
+    { command: 'scan', selector: 'x'.repeat(2049) },
     { command: 'act', actions: [{ op: 'fill', ref: 'r', value: null }] },
     { command: 'act', actions: [{ op: 'click', ref: 'r', selector: '#bad' }] },
     { command: 'act', actions: [] },

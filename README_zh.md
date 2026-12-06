@@ -168,6 +168,8 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 把 tab ID 和 ref 换成上一步返回的值。`--session` 是任务名，同一个任务的命令用同一个名字，它会记住选中的标签和最近一次扫描。每条命令输出一份 JSON，看 `ok` 判断成败。截图、抓包、断点等高级工具先用 `tools` 查找，再用 `describe` 看参数，最后用 `call` 调用。
 
+已知目标区域时，用 `scan --selector 'main'` 限定扫描范围。选择器必须在指定 frame 的文档中唯一匹配（默认顶层，子 frame 用 `--frame <id>`）；只遍历该容器及后代，包括开放的 Shadow DOM，不进入 iframe 的子文档。返回的 `scope` 标明范围，`truncated:false` 只表示这个范围内没有被预算截断。选择器无效、不存在或匹配多个容器分别返回 `SCAN_SCOPE_INVALID`、`SCAN_SCOPE_NOT_FOUND`、`SCAN_SCOPE_AMBIGUOUS`。动作和等待后的自动扫描沿用该范围；直接执行不带选择器的 `scan`、`use` 或 `open` 清除范围。优先使用稳定容器，避免依赖选中状态的 class。容器外的 portal 菜单不在局部扫描内，需要整页扫描。若动作已经完成但容器随后消失或不再匹配，扫描失败仍保留 `actionStatus:"completed"`，不要重放动作。
+
 `scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。原生下拉框选择后按顺序触发 `input`、`change`，完整页面树读取当前选项，精简扫描仍不回显表单值。
 
 原生下拉框在 `scan` 中直接提供 `optionCount`、最多 20 个 `options`（标签、值、禁用状态）和 `optionsTruncated`；受保护字段不提供选项列表。`select <ref> <选项标签或值>` 按精确值或规范化空白后的标签选择，拒绝重复匹配、禁用选项和多选控件。ARIA 下拉框在同一条命令中展开一次并等待选项出现（最多 2 秒）：有 `aria-controls` 或 `aria-owns` 时使用关联的 `role="listbox"`；没有关联 ID 的 combobox／haspopup 按钮必须从关闭状态开始，且只接受这次展开后新显示的唯一列表。已打开的无关联菜单用扫描后的选项 ref 点击；已有列表或多个新列表不会被猜选。带动画的菜单先用 `use --focus` 保持页面可见，后台标签可能停在透明过渡状态。扫描会将可见列表／菜单选项排在普通控件前；同名筛选按钮可通过附近单一字段标签生成的 `context` 区分。选择后仍需用 `--expect` 确认业务结果；展开后失败的动作可能已经改变页面，先观察再操作。

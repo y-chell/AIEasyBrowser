@@ -52,6 +52,15 @@ async function parse(argv: string[]) {
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
+  test('forwards a scoped scan without requiring an explicit frame', async () => {
+    expect(await parse(['scan', '--selector', 'main > section'])).toMatchObject({
+      command: 'scan',
+      selector: 'main > section',
+      limit: 40,
+      text: 10,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   test('a locked usage log does not change or replay a completed browser result', async () => {
     const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const lock = getLogFilePath() + '.lock';

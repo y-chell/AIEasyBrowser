@@ -434,6 +434,7 @@ export class BrowserCommandService {
       {
         tabId,
         frameId: options.frameId,
+        ...(options.selector ? { selector: options.selector } : {}),
         maxElements: options.limit,
         maxTextBlocks: options.text,
         includeCoordinates: false,
@@ -445,6 +446,15 @@ export class BrowserCommandService {
         'INVALID_SCAN',
         'The scan did not return the selected tab and frame documents',
       );
+    }
+    if (
+      options.selector &&
+      (payload.scope?.selector !== options.selector ||
+        payload.scope?.frameId !== (options.frameId ?? 0) ||
+        payload.frames.length !== 1 ||
+        payload.frames[0]?.frameId !== (options.frameId ?? 0))
+    ) {
+      throw new BrowserCommandError('INVALID_SCAN', 'The scan did not confirm the requested scope');
     }
 
     const elements: Record<string, unknown>[] = [];
@@ -569,6 +579,9 @@ export class BrowserCommandService {
       title: payload.title,
       url: payload.url,
       snapshot: `${session.id}.${session.revision}`,
+      ...(options.selector
+        ? { scope: { selector: options.selector, frameId: options.frameId ?? 0 } }
+        : {}),
       elements,
       text,
       frames,
@@ -627,6 +640,7 @@ export class BrowserCommandService {
         signal.throwIfAborted();
         this.invalidate(session);
         session.tabId = command.tabId;
+        delete session.scanOptions.selector;
         return {
           ...selected,
           ...(isRecord(focused) && focused.focusVerification
@@ -640,6 +654,7 @@ export class BrowserCommandService {
       case 'open': {
         const tabId = command.current ? this.target(session) : undefined;
         this.invalidate(session);
+        delete session.scanOptions.selector;
         state.actionStatus = 'unknown';
         const opened = await this.invoke(
           session,
@@ -659,6 +674,7 @@ export class BrowserCommandService {
           limit: command.limit,
           text: command.text,
           frameId: command.frameId,
+          selector: command.selector,
         });
       case 'view': {
         if (command.selector && command.fullPage)

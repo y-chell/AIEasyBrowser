@@ -225,7 +225,14 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
         frameId: {
           type: 'number',
           description:
-            'Optional frame ID. When omitted, scans all readable frames and includes frameId on each result.',
+            'Optional frame ID. When omitted, scans all readable frames; with selector, defaults to the top frame.',
+        },
+        selector: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 2048,
+          description:
+            'Unique CSS container in the selected frame document. Scan only its subtree (including the container and open shadow descendants); does not scan child frame documents. Missing, invalid or ambiguous selectors fail.',
         },
         maxElements: {
           type: 'number',

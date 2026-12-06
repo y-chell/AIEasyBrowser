@@ -49,6 +49,60 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('document-targeted Chrome APIs', () => {
+  test.each([undefined, 5])(
+    'scoped scans target exactly frame %s and report the scope',
+    async (frameId) => {
+      vi.mocked(chrome.tabs.sendMessage).mockResolvedValue({
+        success: true,
+        scope: { selector: 'main' },
+        elements: [],
+      });
+      const result = await scanCompactTool.execute(
+        { tabId: 7, selector: 'main', frameId },
+        { strictTarget: true },
+      );
+      expect(result.isError).toBe(false);
+      expect(result.structuredContent).toMatchObject({
+        scope: { selector: 'main', frameId: frameId ?? 0 },
+        framesScanned: 1,
+      });
+      expect(chrome.tabs.sendMessage).toHaveBeenCalledTimes(1);
+      expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ action: 'scanCompact', selector: 'main' }),
+        { documentId: frameId === 5 ? 'iframe-doc' : 'top-doc' },
+      );
+    },
+  );
+  test('rejects a page helper that ignores the requested scope', async () => {
+    expect(
+      await scanCompactTool.execute({ tabId: 7, selector: 'main' }, { strictTarget: true }),
+    ).toMatchObject({
+      isError: true,
+      structuredContent: { code: 'INVALID_SCAN' },
+    });
+  });
+  test('preserves scope errors and never scans other frames to compensate', async () => {
+    vi.mocked(chrome.tabs.sendMessage).mockResolvedValue({
+      success: false,
+      error: 'SCAN_SCOPE_NOT_FOUND: container does not exist',
+    });
+    const result = await scanCompactTool.execute(
+      { tabId: 7, selector: '#missing' },
+      { strictTarget: true },
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      structuredContent: { code: 'SCAN_SCOPE_NOT_FOUND' },
+    });
+    expect(chrome.tabs.sendMessage).toHaveBeenCalledTimes(1);
+    vi.mocked(chrome.tabs.sendMessage).mockClear();
+    expect(await scanCompactTool.execute({ tabId: 7, selector: ' ' })).toMatchObject({
+      isError: true,
+      structuredContent: { code: 'SCAN_SCOPE_INVALID' },
+    });
+    expect(chrome.tabs.sendMessage).not.toHaveBeenCalled();
+  });
   test('targets injection and messaging by documentId, never mixing documentIds with frameIds', async () => {
     const harness = new HelperHarness();
     await harness.inject('iframe-doc');

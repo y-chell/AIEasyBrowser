@@ -937,10 +937,10 @@
     );
   }
 
-  function collectCompactTextBlocks(limit) {
+  function collectCompactTextBlocks(limit, root = document) {
     const statuses = new WeakMap();
     const rank = createCompactDiscovery().rank;
-    const result = collectCssMatches(`${STATUS_SELECTOR},${COMPACT_TEXT_SELECTOR}`, document, {
+    const result = collectCssMatches(`${STATUS_SELECTOR},${COMPACT_TEXT_SELECTOR}`, root, {
       includeHidden: false,
       limit: Math.max(limit * 3, limit),
       rank(el) {
@@ -1096,23 +1096,36 @@
     const includeTextBlocks = options.includeTextBlocks !== false;
     const includeIframes = options.includeIframes !== false;
     const includeCoordinates = options.includeCoordinates !== false;
+    let root = document;
+    if (options.selector !== undefined) {
+      let matches;
+      try {
+        matches = document.querySelectorAll(options.selector);
+      } catch (_) {
+        throw new Error('SCAN_SCOPE_INVALID: invalid CSS container selector');
+      }
+      if (matches.length === 0) throw new Error('SCAN_SCOPE_NOT_FOUND: container does not exist');
+      if (matches.length !== 1)
+        throw new Error('SCAN_SCOPE_AMBIGUOUS: selector must match exactly one container');
+      root = matches[0];
+    }
 
     const discovery = createCompactDiscovery();
-    const elementResult = collectCssMatches(COMPACT_ELEMENT_SELECTOR, document, {
+    const elementResult = collectCssMatches(COMPACT_ELEMENT_SELECTOR, root, {
       includeHidden: false,
       limit: maxElements,
       ...discovery,
     });
-    const formResult = collectCssMatches(COMPACT_FORM_SELECTOR, document, {
+    const formResult = collectCssMatches(COMPACT_FORM_SELECTOR, root, {
       includeHidden: false,
       limit: 30,
     });
-    const overlayResult = collectCssMatches(COMPACT_OVERLAY_SELECTOR, document, {
+    const overlayResult = collectCssMatches(COMPACT_OVERLAY_SELECTOR, root, {
       includeHidden: false,
       limit: 30,
     });
     const iframeResult = includeIframes
-      ? collectCssMatches(COMPACT_IFRAME_SELECTOR, document, {
+      ? collectCssMatches(COMPACT_IFRAME_SELECTOR, root, {
           includeHidden: false,
           limit: 30,
         })
@@ -1147,7 +1160,7 @@
         }))
       : [];
     const text = includeTextBlocks
-      ? collectCompactTextBlocks(maxTextBlocks)
+      ? collectCompactTextBlocks(maxTextBlocks, root)
       : { blocks: [], totalMatches: 0, truncated: false };
 
     const refMap = [...elements, ...forms, ...overlays, ...iframes]
@@ -1155,6 +1168,7 @@
       .map((item) => ({ ref: item.ref, selector: item.selector, rect: item.rect }));
 
     return {
+      ...(options.selector !== undefined ? { scope: { selector: options.selector } } : {}),
       title: document.title || '',
       url: location.href,
       readyState: document.readyState || 'unknown',
@@ -1898,6 +1912,7 @@
       if (request && request.action === 'scanCompact') {
         try {
           const result = scanCompactPage({
+            selector: request.selector,
             maxElements: request.maxElements,
             maxTextBlocks: request.maxTextBlocks,
             includeTextBlocks: request.includeTextBlocks,
