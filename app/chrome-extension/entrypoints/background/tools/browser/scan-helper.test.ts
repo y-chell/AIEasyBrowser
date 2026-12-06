@@ -268,6 +268,31 @@ describe('compact scan discovery before truncation', () => {
       { kind: 'status', text: 'Not checked in', selector: '#other-notice' },
     ]);
   });
+  test.each([
+    [0, 0, false],
+    [0, 1, true],
+    [10, 9, false],
+    [10, 10, false],
+    [10, 11, true],
+  ])('reports text overflow for budget %s and %s blocks', (limit, count, truncated) => {
+    const p = fixture();
+    for (let i = 0; i < count; i++) p.document.body.append(p.element('h2', `heading-${i}`));
+    const result = p.request({ action: 'scanCompact', maxTextBlocks: limit });
+    expect(result.textBlocks).toHaveLength(Math.min(limit, count));
+    expect(result.truncated.textBlocks).toBe(truncated);
+  });
+  test('does not count duplicate or filtered text after a full text budget as overflow', () => {
+    const p = fixture();
+    const main = p.element('main', 'main');
+    for (let i = 0; i < 2; i++) main.append(p.element('h2', `heading-${i}`));
+    const duplicate = p.element('h2', 'duplicate');
+    duplicate.textContent = 'heading-1';
+    main.append(duplicate, p.element('p', 'short'));
+    p.document.body.append(main);
+    const result = p.request({ action: 'scanCompact', maxTextBlocks: 2 });
+    expect(result.textBlocks.map((block: any) => block.text)).toEqual(['heading-0', 'heading-1']);
+    expect(result.truncated.textBlocks).toBe(false);
+  });
   test('does not promote hidden, offscreen, form-containing or unrelated short text as status', () => {
     const p = fixture();
     const hidden = p.element('div', 'hidden');

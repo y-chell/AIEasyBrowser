@@ -931,7 +931,7 @@
     if (result.error || !Array.isArray(result.elements)) {
       return { blocks: [], totalMatches: 0, truncated: false };
     }
-    const blocks = [];
+    const candidates = [];
     const seen = new Set();
     for (const el of result.elements) {
       const status = statuses.get(el);
@@ -946,19 +946,19 @@
       if (!text || (!status && seen.has(text))) continue;
       if (!status && !tag.startsWith('h') && text.length < 30) continue;
       seen.add(text);
-      blocks.push({
+      candidates.push({
         tag,
         ...(status ? { kind: 'status' } : {}),
         role: inferRole(el),
         text,
         selector: generateSelector(el),
       });
-      if (blocks.length >= limit) break;
     }
+    const blocks = candidates.slice(0, limit);
     return {
       blocks,
       totalMatches: result.totalMatches || blocks.length,
-      truncated: result.truncated === true || blocks.length >= limit,
+      truncated: result.truncated === true || candidates.length > limit,
     };
   }
 
