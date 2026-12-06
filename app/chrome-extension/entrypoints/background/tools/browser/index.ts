@@ -6,6 +6,7 @@ export { listFramesTool, waitForTabTool } from './tab-orchestration';
 export { screenshotTool } from './screenshot';
 export { webFetcherTool, getInteractiveElementsTool } from './web-fetcher';
 export { scanCompactTool } from './scan-compact';
+export { readTableTool } from './read-table';
 export { clickTool, fillTool } from './interaction';
 export { networkRequestTool } from './network-request';
 export { networkCaptureTool } from './network-capture';

@@ -28,6 +28,7 @@ const PROFILE_CSS =
 const PROFILE_FILES = {
   '/input': ['text/html', fixture('cli-input.html')],
   '/controls': ['text/html', fixture('cli-controls.html')],
+  '/tables': ['text/html', fixture('cli-tables.html')],
   '/screenshot': ['text/html', fixture('cli-screenshot.html')],
   '/profile': ['text/html', fixture('cli-profile.html')],
   '/profile-child': ['text/html', fixture('cli-profile-child.html')],

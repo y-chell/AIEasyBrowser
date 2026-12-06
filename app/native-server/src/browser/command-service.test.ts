@@ -558,6 +558,40 @@ describe('named CLI browser workflows', () => {
       context: { transport: 'cli', sessionId: expect.stringMatching(/^cli:/) },
     });
   });
+  test('reads one table from the selected tab and invalidates previous action refs', async () => {
+    const ref = await selectedScan();
+    expect(
+      (
+        await run({
+          command: 'table',
+          selector: ' #orders ',
+          frameId: 5,
+          maxRows: 12,
+          maxBytes: 4096,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(send.mock.calls.at(-1)?.[0]).toMatchObject({
+      name: 'chrome_read_table',
+      args: { tabId: 7, frameId: 5, selector: '#orders', maxRows: 12, maxBytes: 4096 },
+    });
+    expect(await run({ command: 'act', actions: [{ op: 'click', ref }] })).toMatchObject({
+      error: { code: 'STALE_REF' },
+      actionStatus: 'not_started',
+    });
+  });
+  test('reports table extraction failures without implying browser input ran', async () => {
+    await run({ command: 'use', tabId: 7 });
+    send.mockResolvedValueOnce(
+      success({ success: false, code: 'TABLE_AMBIGUOUS', error: 'Select one table' }),
+    );
+    expect(await run({ command: 'table', selector: 'table' })).toMatchObject({
+      ok: false,
+      phase: 'table',
+      actionStatus: 'not_started',
+      error: { code: 'TABLE_AMBIGUOUS' },
+    });
+  });
 
   test('preserves a verified scan scope through action rescans and clears it on explicit scans', async () => {
     await run({ command: 'use', tabId: 7 });
@@ -1070,6 +1104,11 @@ describe('named CLI browser workflows', () => {
     { command: 'scan', frameId: -1 },
     { command: 'scan', selector: ' ' },
     { command: 'scan', selector: 'x'.repeat(2049) },
+    { command: 'table', selector: ' ' },
+    { command: 'table', selector: 'table', maxRows: 0 },
+    { command: 'table', selector: 'table', maxRows: 1001 },
+    { command: 'table', selector: 'table', maxBytes: 1023 },
+    { command: 'table', selector: 'table', frameId: -1 },
     { command: 'act', actions: [{ op: 'fill', ref: 'r', value: null }] },
     { command: 'act', actions: [{ op: 'click', ref: 'r', selector: '#bad' }] },
     { command: 'act', actions: [] },

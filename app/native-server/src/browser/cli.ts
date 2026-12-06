@@ -432,6 +432,36 @@ export function registerBrowserCommands(program: Command): void {
       }),
     );
   program
+    .command('table <selector>')
+    .description('Read one native HTML table with columns, rows and loaded-DOM coverage')
+    .option(
+      '--frame <id>',
+      'Frame ID (default: top frame)',
+      (value) => parseInteger(value, 0, Number.MAX_SAFE_INTEGER),
+      0,
+    )
+    .option(
+      '--rows <n>',
+      'Maximum complete rows, 1..1000',
+      (value) => parseInteger(value, 1, 1000),
+      100,
+    )
+    .option(
+      '--bytes <n>',
+      'Result UTF-8 byte budget, 1024..262144',
+      (value) => parseInteger(value, 1024, 262144),
+      65536,
+    )
+    .action((selector, options, command) =>
+      run(command, {
+        command: 'table',
+        selector,
+        frameId: options.frame,
+        maxRows: options.rows,
+        maxBytes: options.bytes,
+      }),
+    );
+  program
     .command('view')
     .description(
       'See page pixels as a temporary image for the host image reader; no original-image downloads',

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+  <head
+    ><meta charset="utf-8" /><title>Table extraction acceptance</title>
+    <style>
+      table {
+        border-collapse: collapse;
+        margin: 12px;
+      }
+      td,
+      th {
+        padding: 4px;
+        border: 1px solid;
+      }
+      .hidden {
+        display: none;
+      }
+      .invisible {
+        visibility: hidden;
+      }
+      .visible {
+        visibility: visible;
+      }
+    </style>
+  </head>
+  <body>
+    <table id="merged">
+      <thead
+        ><tr><th colspan="2">Region</th><th rowspan="2">Amount</th></tr
+        ><tr><th>Code</th><th>Name</th></tr></thead
+      >
+      <tbody
+        ><tr><td rowspan="0">001</td><td>North</td><td>1,234.50</td></tr
+        ><tr><td>South</td><td></td></tr
+      ></tbody>
+      <tbody
+        ><tr><td>002</td><td>West</td><td>0</td></tr></tbody
+      >
+      <tfoot
+        ><tr><td colspan="2">Total</td><td>1,234.50</td></tr></tfoot
+      >
+    </table>
+    <table id="private"
+      ><thead
+        ><tr><th>Name</th><th>Name</th><th></th></tr></thead
+      ><tbody>
+        <tr
+          ><td
+            >Outer <span hidden>SECRET_HIDDEN</span
+            ><table
+              ><tbody
+                ><tr><td>SECRET_NESTED</td></tr></tbody
+              ></table
+            ></td
+          ><td
+            ><input value="SECRET_FIELD" /><textarea>SECRET_TEXTAREA</textarea
+            ><input type="password" value="SECRET_PASSWORD" /><select
+              ><option>SECRET_OPTION</option></select
+            ><div contenteditable>SECRET_EDITOR</div></td
+          ><td>2026-12-06</td></tr
+        >
+        <tr hidden><td>SECRET_ROW</td><td>SECRET_ROW</td><td>SECRET_ROW</td></tr>
+        <tr
+          ><td class="hidden">SECRET_CELL</td><td></td
+          ><td
+            >Visible<br />line
+            <span class="invisible"
+              >SECRET_VISIBILITY<span class="visible">restored</span></span
+            ></td
+          ></tr
+        >
+        <tr class="invisible"><td>SECRET_INVISIBLE_ROW</td><td>x</td><td>x</td></tr>
+      </tbody></table
+    >
+    <table id="headerless"
+      ><tbody
+        ><tr><td>001</td><td>first row</td></tr
+        ><tr><td>002</td><td>second row</td></tr></tbody
+      ></table
+    >
+    <table id="inferred"
+      ><tbody
+        ><tr><th>ID</th><th>Value</th></tr
+        ><tr><td>A</td><td>2</td></tr></tbody
+      ></table
+    >
+    <table id="rowheaders"
+      ><tbody
+        ><tr><th scope="row">North</th><td>2</td></tr></tbody
+      ></table
+    >
+    <table id="empty"
+      ><thead
+        ><tr><th>ID</th></tr></thead
+      ></table
+    >
+    <table id="hidden" hidden
+      ><tr><td>secret</td></tr></table
+    >
+    <div id="grid" role="grid"
+      ><div role="row"><div role="cell">unsupported</div></div></div
+    >
+    <table id="layout" role="presentation"
+      ><tr><td>unsupported</td></tr></table
+    >
+    <table id="indexed"
+      ><tr aria-rowindex="51"><td>unsupported</td></tr></table
+    >
+    <table id="indexed-cell"
+      ><tr><td aria-colindex="2">unsupported</td></tr></table
+    >
+    <table id="overlap"
+      ><tr><td rowspan="2">A</td><td>B</td><td rowspan="2">C</td></tr
+      ><tr><td colspan="2">D</td></tr></table
+    >
+    <table id="wide"
+      ><tr><td colspan="101">too wide</td></tr></table
+    >
+    <table id="declared" aria-rowcount="100"
+      ><thead
+        ><tr><th>ID</th></tr></thead
+      ><tbody
+        ><tr><td>1</td></tr></tbody
+      ></table
+    >
+    <table id="invalid-declared" aria-rowcount="1.5"
+      ><tr><td>1</td></tr></table
+    >
+    <table id="bytes"
+      ><thead
+        ><tr><th>ID</th><th>Text</th></tr></thead
+      ><tbody></tbody
+    ></table>
+    <table id="long-cell"
+      ><tr><td>safe first</td></tr
+      ><tr><td id="huge"></td></tr
+    ></table>
+    <table id="huge-first"
+      ><tr><td></td></tr
+    ></table>
+    <table id="huge-header"
+      ><thead
+        ><tr><th></th></tr></thead
+    ></table>
+    <table id="row-budget"><tr></tr></table>
+    <table id="slots"><tbody></tbody></table>
+    <table id="omitted"
+      ><tbody>
+        <tr
+          ><td headers="external">Before<span id="shadow"></span>After</td
+          ><td
+            ><details><summary>Label</summary>SECRET_CLOSED</details
+            ><span style="opacity: 0">SECRET_OPACITY</span
+            ><span aria-hidden="true">SECRET_ARIA</span></td
+          ></tr
+        >
+        <tr class="invisible"><td class="visible">Restored</td><td>SECRET_INHERITED</td></tr>
+        <tr><td rowspan="3">Anchor</td><td>Start</td></tr>
+        <tr hidden><td>SECRET_SPANNED</td></tr>
+        <tr><td>End</td></tr>
+      </tbody></table
+    >
+    <table id="opacity" style="opacity: 0"
+      ><tr><td>secret</td></tr></table
+    >
+    <div contenteditable
+      ><table id="editor"
+        ><tr><td>SECRET_EDITOR_TABLE</td></tr></table
+      ></div
+    >
+    <table id="not-editor"
+      ><tr><td contenteditable="false">Read only</td></tr></table
+    >
+    <table id="visibility" class="invisible"
+      ><tr
+        ><td>SECRET_VISIBILITY<span class="visible">Restored descendant</span></td></tr
+      ></table
+    >
+    <table id="visibility-hidden" class="invisible"
+      ><tr><td>SECRET_VISIBILITY</td></tr></table
+    >
+    <details
+      ><summary>Closed table</summary
+      ><table id="closed"
+        ><tr><td>secret</td></tr></table
+      ></details
+    >
+    <table id="details"
+      ><tr
+        ><td
+          ><details open><summary>Open label</summary>Visible body</details></td
+        ><td><details>SECRET_NO_SUMMARY</details></td></tr
+      ></table
+    >
+    <table id="native-grid" role="grid"
+      ><tr><td>unsupported</td></tr></table
+    >
+    <table id="too-many"><tbody></tbody></table>
+    <script>
+      for (let i = 0; i < 8; i++) {
+        const row = document.querySelector('#bytes tbody').insertRow();
+        row.insertCell().textContent = String(i).padStart(3, '0');
+        row.insertCell().textContent = '\u6c49\u5b57'.repeat(60);
+      }
+      document.querySelector('#huge').textContent = 'x'.repeat(10000);
+      document.querySelector('#huge-first td').textContent = 'x'.repeat(10000);
+      document.querySelector('#huge-header th').textContent = 'x'.repeat(10000);
+      for (let i = 0; i < 3; i++)
+        document.querySelector('#row-budget tr').insertCell().textContent = 'x'.repeat(500);
+      for (let i = 0; i < 501; i++) document.querySelector('#slots tbody').insertRow();
+      const merged = document.querySelector('#slots tr').insertCell();
+      merged.colSpan = 100;
+      merged.rowSpan = 501;
+      document.querySelector('#shadow').attachShadow({ mode: 'open' }).textContent =
+        'SECRET_SHADOW';
+      for (let i = 0; i < 5001; i++)
+        document.querySelector('#too-many tbody').insertRow().insertCell().textContent = String(i);
+      window.tableReady = true;
+    </script>
+  </body></html
+>

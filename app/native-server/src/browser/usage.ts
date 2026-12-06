@@ -16,6 +16,7 @@ const operations = new Set([
   'use',
   'open',
   'scan',
+  'table',
   'view',
   'act',
   'click',
@@ -59,6 +60,7 @@ export const usageRecordSchema = z.object({
       'use',
       'open',
       'scan',
+      'table',
       'view',
       'act',
       'wait',
@@ -92,10 +94,12 @@ function outputWasTruncated(
 ): boolean {
   // Read tool envelope flags, not flags in evaluated values or paginated results.
   if (payload.command === 'eval') return result.truncated === true;
+  if (payload.command === 'table') return result.truncated === true;
   if (payload.command !== 'call') return false;
   const output =
     payload.expect !== undefined || payload.view === true ? object(result.result) : result;
   switch (payload.tool) {
+    case 'chrome_read_table':
     case 'chrome_javascript':
     case 'chrome_cdp_command':
       return output.truncated === true;

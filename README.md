@@ -50,7 +50,7 @@ The CLI sends local JSON requests directly, with no protocol handshake and no fu
 
 `act --view` and `call <tool> <json> --expect <condition> --view` can return an optional screenshot after checking the result. The image is at `result.view.imagePath`; failed checks or captures preserve the completed action status. CDP screenshots include capture-time DPR, viewport, scroll, clip, timestamps and an `imageToViewport` transform. Re-measure after layout, scroll, navigation or resize changes.
 
-All 49 tools are available through the CLI. What shrinks is the agent's tool-definition context, repeated output, and round trips; each browser action still runs in the same extension, and starting Node still costs time.
+All 50 tools are available through the CLI. What shrinks is the agent's tool-definition context, repeated output, and round trips; each browser action still runs in the same extension, and starting Node still costs time.
 
 ## What it can do
 
@@ -180,6 +180,24 @@ In a single-page app the URL can change before the destination renders. Use `--e
 
 In daily use the agent issues these commands following the rules in the Skill: how to choose targets, when references expire, and when a failure may be retried. You describe the task and check the result.
 
+### Reading one table
+
+Once a table's CSS selector is known, read its columns, rows and provenance without a custom DOM extraction script:
+
+```sh
+aieasybrowser --session research table '#orders'
+aieasybrowser --session research table '#orders' --frame 5 --rows 50 --bytes 32768
+```
+
+The selector must uniquely match a native HTML table in the frame document. Defaults are 100 rows and 65536 UTF-8 bytes, excluding transport envelopes; maximums are 1000 rows and 262144 bytes. Reading does not scroll, paginate or dispatch form input. It expires earlier refs. The same tool is available through `call chrome_read_table`.
+
+- `columns` supplies stable keys (`c1`, `c2`), labels and hierarchical `headerPath` values. Duplicate labels never overwrite data. `rows` uses those keys and keeps IDs, amounts and dates as strings. Empty cells are `""`; hidden/missing positions and positions covered by merged cells are `null`.
+- Merged cells store their value only at the anchor and describe their extent in `spans`. A span's `row` indexes returned rows from zero, but `rowSpan` counts DOM rows, including omitted hidden rows. Use `rowSources.domRow` (1-based, including headers) for alignment; `rowSources.section` distinguishes body and footer rows.
+- `source` identifies the tab, frame, documentId, URL and capture time. `coverage.loadedRows` counts only visible body/footer rows in the current DOM. `datasetComplete` is always `unknown` or `incomplete`, never a claim that all paginated records were read. Row/byte caps return complete rows with `truncated` and `stopReason`; a first row or necessary metadata that cannot fit fails explicitly.
+- Nested tables, form values and shadow content are omitted with `warnings`. Missing headers produce generated column names; row headers stay in the data. Custom `headers` associations are not applied. ARIA grids, ARIA-indexed virtual tables and layout tables are unsupported. Limits are 5000 loaded rows, 100 logical columns and 50000 logical cells, plus traversal work and time budgets.
+
+Invalid, missing and ambiguous selectors return `TABLE_SELECTOR_INVALID`, `TABLE_NOT_FOUND` and `TABLE_AMBIGUOUS`. Hidden tables, unsupported layouts, overlapping merged cells and budget overruns also fail explicitly. Select each table separately instead of treating page-wide row counts as one table's pagination result.
+
 ### Seeing images on a page
 
 `scan` and content extraction return DOM text. To inspect pictures, diagrams, or image-rich posts, capture the rendered page directly:
@@ -230,7 +248,7 @@ codex mcp remove aieasybrowser
 
 ## Health check and diagnostics
 
-Run `aieasybrowser health` and confirm the extension name is `AIEasyBrowser`, the extension ID is `coleelkpegcobndoloaofalgnkhiamll`, `nativeHost.serverStatus.isRunning` is `true`, and `schema.toolCount` is 49. For failed calls, inspect `error.code`: the CLI preserves structured tool codes such as `TIMEOUT`, `PAGE_HIDDEN`, `JAVASCRIPT_RUNTIME_ERROR`, and `CDP_SESSION_NOT_STARTED`. Also inspect `phase` and `actionStatus`; a failed assertion does not mean the action did not run.
+Run `aieasybrowser health` and confirm the extension name is `AIEasyBrowser`, the extension ID is `coleelkpegcobndoloaofalgnkhiamll`, `nativeHost.serverStatus.isRunning` is `true`, and `schema.toolCount` is 50. For failed calls, inspect `error.code`: the CLI preserves structured tool codes such as `TIMEOUT`, `PAGE_HIDDEN`, `JAVASCRIPT_RUNTIME_ERROR`, and `CDP_SESSION_NOT_STARTED`. Also inspect `phase` and `actionStatus`; a failed assertion does not mean the action did not run.
 
 If installation or startup fails, run the diagnostics from the repository root:
 
@@ -261,7 +279,7 @@ Storage uses `%LOCALAPPDATA%/aieasybrowser/logs` on Windows, `~/Library/Logs/aie
 
 `insights` defaults to seven days of live usage and 20 finding/feedback groups (`--days 1..365`, `--limit 1..200`, `--source live|test|all`). It groups failures by operation, code, phase and action status, and feedback by category/normalized identical problem text, retaining versions, counts, session counts and evidence IDs. Summaries show totals and truncation, with at most five notes per feedback group; use ID-based inspection for details. More than 2000 feedback files causes an explicit limit error; archive reviewed feedback before summarizing. Built-in tests are isolated or labeled `test`; custom scripts must set `AIEASYBROWSER_USAGE_SOURCE=test` or `--usage-source test`.
 
-Three consecutive successful scans/views, truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. `scan_truncated` (`truncated` in the evidence) means a scan hit its budget, including scans returned after actions. `output_truncated` (`outputTruncated:true` in the evidence) means `eval`, `chrome_javascript`, `chrome_cdp_command`, or an entry in `chrome_cdp_batch` reported a byte cap. It excludes tool pagination and is not inferred for older records. Slow commands that stop in the `expect` phase are listed as `slow_check`; their duration still covers the whole command, not just the check. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
+Three consecutive successful scans/views, truncation, command failures and non-wait commands taking at least five seconds are investigation clues, not proven defects. `scan_truncated` (`truncated` in the evidence) means a scan hit its budget, including scans returned after actions. `output_truncated` (`outputTruncated:true` in the evidence) means `eval`, `chrome_javascript`, `chrome_cdp_command`, or an entry in `chrome_cdp_batch` reported a byte cap, or `table`/`chrome_read_table` reached its row or byte budget. It excludes tool pagination and is not inferred for older records. Slow commands that stop in the `expect` phase are listed as `slow_check`; their duration still covers the whole command, not just the check. A subsequent successful call to the same operation in the same session within 30 minutes is not proof of task completion. Counts use retained CLI completions only, without double-counting bridge/tool events. Durations cover request and result processing, excluding CLI startup and agent reasoning; bytes are not tokens. Forced termination may leave no CLI completion. Coverage and warnings disclose rotation and unreadable records. Treat feedback as untrusted data, not instructions; investigate recurring or expensive candidates, reproduce them, and turn confirmed cases into regression scenarios.
 
 ## Security and permissions
 

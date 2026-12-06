@@ -109,6 +109,16 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
   z.object({ command: z.literal('scan'), ...common, ...scanOptions }).strict(),
   z
     .object({
+      command: z.literal('table'),
+      ...common,
+      selector: z.string().trim().min(1).max(2048),
+      frameId: frameId.default(0),
+      maxRows: z.number().int().min(1).max(1000).default(100),
+      maxBytes: z.number().int().min(1024).max(262144).default(65536),
+    })
+    .strict(),
+  z
+    .object({
       command: z.literal('view'),
       ...common,
       selector: z.string().min(1).optional(),

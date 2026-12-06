@@ -6,6 +6,7 @@ export const TOOL_NAMES = {
     GET_WINDOWS_AND_TABS: 'get_windows_and_tabs',
     LIST_FRAMES: 'chrome_list_frames',
     SCAN_COMPACT: 'chrome_scan_compact',
+    READ_TABLE: 'chrome_read_table',
     SEARCH_TABS_CONTENT: 'search_tabs_content',
     NAVIGATE: 'chrome_navigate',
     SCREENSHOT: 'chrome_screenshot',
@@ -257,6 +258,38 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
         },
       },
       required: [],
+    },
+  },
+  {
+    name: TOOL_NAMES.BROWSER.READ_TABLE,
+    description:
+      'Read exactly one native HTML data table as columns and rows with frame/document provenance, merged-cell spans and loaded-DOM coverage. Read-only: no scrolling or pagination. Values stay strings; form values and nested-table text are omitted. ARIA-indexed grids are rejected. datasetComplete is never true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: { type: 'integer', minimum: 1, description: 'Explicit target tab ID.' },
+        selector: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 2048,
+          description: 'Unique CSS selector for a table in the frame document.',
+        },
+        frameId: { type: 'integer', minimum: 0, description: 'Frame ID, defaults to 0.' },
+        maxRows: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 1000,
+          description: 'Maximum complete data/footer rows, default 100.',
+        },
+        maxBytes: {
+          type: 'integer',
+          minimum: 1024,
+          maximum: 262144,
+          description:
+            'Maximum UTF-8 bytes of the extracted result, default 65536; excludes transport envelopes.',
+        },
+      },
+      required: ['tabId', 'selector'],
     },
   },
   {

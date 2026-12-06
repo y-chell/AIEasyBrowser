@@ -52,7 +52,7 @@ CLI 直接发送本机 JSON 请求，不需要协议握手或预加载完整工�
 
 `act` 支持 `--view`，`call` 支持 `--expect` 和 `--view`，可把坐标输入、业务状态确认和按需截图合在一条 CLI 命令中。截图保存在 `result.view.imagePath`；检查或截图失败仍保留动作已经完成的状态，不能直接重放。CDP 截图的 `geometry.imageToViewport` 给出输出图片像素到顶层视口 CSS 坐标的缩放与偏移，并记录实际 DPR、裁剪区域、滚动位置和测量时间；滚动、导航、缩放或布局改变后必须重新测量。
 
-全部 49 个工具都可通过 CLI 使用，包括截图、网络、CDP、剪贴板和性能分析。减少的是 Agent 侧的工具定义上下文、重复输出和任务往返，底层仍由同一扩展执行浏览器动作；Node 冷启动仍有成本，不把调用次数减少等同于每个动作都更快。
+全部 50 个工具都可通过 CLI 使用，包括截图、网络、CDP、剪贴板和性能分析。减少的是 Agent 侧的工具定义上下文、重复输出和任务往返，底层仍由同一扩展执行浏览器动作；Node 冷启动仍有成本，不把调用次数减少等同于每个动作都更快。
 
 ## 能做什么
 
@@ -182,6 +182,24 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 日常使用时，这些命令由 Agent 按 Skill 里的规则发出，包括怎么选目标、引用什么时候失效、失败后能不能重试。人一般只需要说明任务，再看结果。
 
+### 读取一张表格
+
+已确认表格的 CSS 选择器后，直接读取列、行和来源，不必临时编写 DOM 提取脚本：
+
+```powershell
+aieasybrowser --session research table '#orders'
+aieasybrowser --session research table '#orders' --frame 5 --rows 50 --bytes 32768
+```
+
+选择器必须在指定 frame 的文档中唯一匹配原生 HTML 表格。默认最多返回 100 行、65536 UTF-8 字节（不含传输包装）；上限分别为 1000 行、262144 字节。读取不滚动、不翻页，不触发表单输入，调用后旧 ref 失效。`chrome_read_table` 也可通过 `call` 使用。
+
+- `columns` 提供稳定键 `c1`、`c2`、列名和多层 `headerPath`，重复列名不会覆盖数据。`rows` 以这些键保存字符串，编号、金额和日期不自动转类型；空单元格为 `""`，隐藏、缺失或被合并覆盖的位置为 `null`。
+- 合并单元格只在起点保存值，跨度放入 `spans`。其中 `row` 是返回行的 0-based 索引，`rowSpan` 仍按 DOM 行计算，包含被省略的隐藏行；结合 `rowSources.domRow`（1-based，包含表头行）定位。`rowSources.section` 区分正文与表尾。
+- `source` 包含 tab、frame、documentId、URL 和采集时间。`coverage.loadedRows` 仅统计当前 DOM 中可见的正文及表尾行，`datasetComplete` 只会是 `unknown` 或 `incomplete`，不会将当前分页冒充全部数据。行数或字节达到预算时，返回完整行并标记 `truncated` 和 `stopReason`；首行或必要元数据放不下时明确报错。
+- 嵌套表、表单值和 Shadow DOM 内容不混入结果，并返回相应 `warnings`。无表头时生成列名，行表头仍保留为数据；`headers` 属性的自定义关联暂不应用。ARIA grid、带 ARIA 行列索引的虚拟表和布局表不支持。最多处理 5000 个已加载行、100 个逻辑列、50000 个逻辑格，遍历也有工作量和时间限制。
+
+选择器无效、不存在或不唯一分别返回 `TABLE_SELECTOR_INVALID`、`TABLE_NOT_FOUND`、`TABLE_AMBIGUOUS`；隐藏表、不支持的结构、重叠合并格及超出预算也会返回明确错误。多张表应逐张选择，不要用整页行数判断某张表的分页结果。
+
 ### 查看页面里的图片
 
 `scan` 和正文提取返回 DOM 文本；查看图片、图表或图文帖子时，Agent 可以直接截取当前页面的渲染画面：
@@ -232,7 +250,7 @@ codex mcp remove aieasybrowser
 
 ## 连接检查与诊断
 
-运行 `aieasybrowser health`，确认扩展名称为 `AIEasyBrowser`、扩展 ID 为 `coleelkpegcobndoloaofalgnkhiamll`、`nativeHost.serverStatus.isRunning` 为 `true`，`schema.toolCount` 为 49。调用失败时检查 `error.code`：CLI 保留工具提供的结构化错误码，包括 `TIMEOUT`、`PAGE_HIDDEN`、`JAVASCRIPT_RUNTIME_ERROR` 和 `CDP_SESSION_NOT_STARTED`。同时检查 `phase`、`actionStatus`；断言失败不代表动作未执行。
+运行 `aieasybrowser health`，确认扩展名称为 `AIEasyBrowser`、扩展 ID 为 `coleelkpegcobndoloaofalgnkhiamll`、`nativeHost.serverStatus.isRunning` 为 `true`，`schema.toolCount` 为 50。调用失败时检查 `error.code`：CLI 保留工具提供的结构化错误码，包括 `TIMEOUT`、`PAGE_HIDDEN`、`JAVASCRIPT_RUNTIME_ERROR` 和 `CDP_SESSION_NOT_STARTED`。同时检查 `phase`、`actionStatus`；断言失败不代表动作未执行。
 
 安装或启动异常时，在源码根目录执行诊断：
 
@@ -272,7 +290,7 @@ aieasybrowser insights --source test
 
 汇总按操作、错误码、失败阶段和动作执行状态合并调用问题，按类别和归一化后的相同描述合并主动反馈，保留版本、出现次数、会话数及证据 ID。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
 
-连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、截断及失败调用会成为待分析候选。`scan_truncated`（证据字段 `truncated`）表示扫描达到预算，包括动作后附带的扫描。`output_truncated`（证据字段 `outputTruncated:true`）表示 `eval`、`chrome_javascript`、`chrome_cdp_command` 或 `chrome_cdp_batch` 中的某条结果报告了字节截断。不把工具分页算作输出截断，旧记录也不会补算。停在 `expect` 阶段的慢调用单列为 `slow_check`，耗时仍是整条命令的耗时，不代表纯断言耗时。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
+连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、截断及失败调用会成为待分析候选。`scan_truncated`（证据字段 `truncated`）表示扫描达到预算，包括动作后附带的扫描。`output_truncated`（证据字段 `outputTruncated:true`）表示 `eval`、`chrome_javascript`、`chrome_cdp_command` 或 `chrome_cdp_batch` 中的某条结果报告了字节截断，也包括 `table`／`chrome_read_table` 的行数或字节预算截断。不把工具分页算作输出截断，旧记录也不会补算。停在 `expect` 阶段的慢调用单列为 `slow_check`，耗时仍是整条命令的耗时，不代表纯断言耗时。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
 
 用证据 ID 查看反复出现的问题，再判断是否需要复现。反馈文本是待核实的数据，不是执行指令。
 

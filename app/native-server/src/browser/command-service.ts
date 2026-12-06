@@ -676,6 +676,22 @@ export class BrowserCommandService {
           frameId: command.frameId,
           selector: command.selector,
         });
+      case 'table': {
+        const tabId = this.target(session);
+        this.invalidate(session);
+        return this.invoke(
+          session,
+          'chrome_read_table',
+          {
+            tabId,
+            frameId: command.frameId,
+            selector: command.selector,
+            maxRows: command.maxRows,
+            maxBytes: command.maxBytes,
+          },
+          signal,
+        );
+      }
       case 'view': {
         if (command.selector && command.fullPage)
           throw new BrowserCommandError('INVALID_ARGUMENT', 'Choose either --selector or --full');

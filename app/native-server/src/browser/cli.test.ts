@@ -52,6 +52,30 @@ async function parse(argv: string[]) {
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
+  test('table is one bounded read request and records output truncation separately from scans', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ok: true,
+          result: { truncated: true, coverage: { stopReason: 'max_rows' } },
+        }),
+      ),
+    );
+    const before = new Set(readUsage().records.map((row) => row.requestId));
+    expect(
+      await parse(['table', '#orders', '--frame', '5', '--rows', '20', '--bytes', '4096']),
+    ).toMatchObject({
+      command: 'table',
+      selector: '#orders',
+      frameId: 5,
+      maxRows: 20,
+      maxBytes: 4096,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readUsage().records.filter((row) => !before.has(row.requestId))).toEqual([
+      expect.objectContaining({ tool: 'table', outputTruncated: true, truncated: false }),
+    ]);
+  });
   test('forwards a scoped scan without requiring an explicit frame', async () => {
     expect(await parse(['scan', '--selector', 'main > section'])).toMatchObject({
       command: 'scan',
@@ -61,6 +85,20 @@ describe('browser CLI grammar and HTTP transport', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+  test.each([true, false])(
+    'records table tool truncation only when reported: %s',
+    async (truncated) => {
+      fetchMock.mockResolvedValue(
+        new Response(JSON.stringify({ ok: true, result: { truncated } })),
+      );
+      const before = new Set(readUsage().records.map((row) => row.requestId));
+      await parse(['call', 'chrome_read_table', '{"selector":"#orders"}']);
+      const records = readUsage().records.filter((row) => !before.has(row.requestId));
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({ tool: 'call:chrome_read_table', truncated: false });
+      expect(records[0].outputTruncated).toBe(truncated ? true : undefined);
+    },
+  );
   test('a locked usage log does not change or replay a completed browser result', async () => {
     const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
     const lock = getLogFilePath() + '.lock';
