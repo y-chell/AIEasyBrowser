@@ -134,6 +134,11 @@ describe('chrome_cdp_inject tool', () => {
         { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
         undefined,
       ],
+      [
+        'Target.setAutoAttach',
+        { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+        FRAME,
+      ],
       ['Page.enable', {}, FRAME],
       [
         'Page.addScriptToEvaluateOnNewDocument',
@@ -226,6 +231,7 @@ describe('chrome_cdp_inject tool', () => {
     await flush();
     const order = calls.map(([method, , sessionId]) => `${method}@${sessionId}`);
     expect(order.filter((entry) => entry.endsWith('OOPIF-2'))).toEqual([
+      'Target.setAutoAttach@OOPIF-2',
       'Page.enable@OOPIF-2',
       'Runtime.enable@OOPIF-2',
       'Runtime.addBinding@OOPIF-2',
@@ -320,6 +326,11 @@ describe('chrome_cdp_inject tool', () => {
         'Target.setAutoAttach',
         { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
         undefined,
+      ],
+      [
+        'Target.setAutoAttach',
+        { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        FRAME,
       ],
     ]);
     emit('Runtime.bindingCalled', {

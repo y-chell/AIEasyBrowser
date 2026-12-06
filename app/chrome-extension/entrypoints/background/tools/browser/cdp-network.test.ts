@@ -271,12 +271,13 @@ describe('chrome_cdp_network tool', () => {
     });
     expect(calls.map(([method, , sessionId]) => `${method}@${sessionId ?? ''}`)).toEqual([
       'Target.setAutoAttach@',
+      `Target.setAutoAttach@${FRAME}`,
       'Network.enable@',
       `Network.enable@${FRAME}`,
       `Network.enable@${WORKER}`,
     ]);
     expect(calls[0][1]).toEqual({ autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
-    expect(calls[1][1]).toMatchObject({ maxPostDataSize: 65536 });
+    expect(sent('Network.enable')[0][1]).toMatchObject({ maxPostDataSize: 65536 });
     expect(errorText(await network({ action: 'start' }))).toContain('NETWORK_ACTIVE');
   });
 
@@ -301,6 +302,7 @@ describe('chrome_cdp_network tool', () => {
     await flush();
     const order = calls.map(([method, , sessionId]) => `${method}@${sessionId}`);
     expect(order.filter((entry) => entry.endsWith('OOPIF-2'))).toEqual([
+      'Target.setAutoAttach@OOPIF-2',
       'Page.enable@OOPIF-2',
       'Page.addScriptToEvaluateOnNewDocument@OOPIF-2',
       'Network.enable@OOPIF-2',
@@ -737,6 +739,7 @@ describe('chrome_cdp_network tool', () => {
       ['Network.disable', undefined, undefined],
       ['Network.disable', FRAME, undefined],
       ['Target.setAutoAttach', undefined, false],
+      ['Target.setAutoAttach', FRAME, false],
     ]);
     request('R2');
     expect(body(await network({ action: 'list' }))).toMatchObject({ recording: false, total: 1 });

@@ -29,7 +29,7 @@ import type { HeldSession } from '@/utils/cdp-event-hub';
  *   without partitionKey deletes only the unpartitioned cookie, a wrong partitionKey deletes
  *   nothing, and neither reports it, so deletion lists matches before and verifies after.
  *   Storage.getCookies returns the whole browser's cookies and is not used.
- * Iframes nested inside a cross-site iframe are not covered (B1 attaches one level).
+ * Nested cross-site iframe targets use the recursively attached sessions from the session hub.
  */
 
 export const STORAGE_WORLD = 'aeb-storage';

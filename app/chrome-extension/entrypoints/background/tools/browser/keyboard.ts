@@ -5,6 +5,7 @@ import { TOOL_NAMES } from 'aieasybrowser-shared';
 import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
 import { dispatchKeyChord, parseKeyChord, withTrustedInput } from './cdp-input';
+import { verifyFrameFocus } from '@/utils/frame-input';
 
 interface KeyboardToolParams {
   keys: string; // Required: string representing keys or key combinations to simulate (e.g., "Enter", "Ctrl+C")
@@ -35,6 +36,7 @@ class KeyboardTool extends BaseBrowserToolExecutor {
     const { keys, selector, selectorType = 'css', delay = TIMEOUTS.KEYBOARD_DELAY } = args;
 
     console.log(`Starting keyboard operation with options:`, args);
+    let inputDispatched = false;
 
     if (!keys) {
       return createErrorResponse(
@@ -56,11 +58,6 @@ class KeyboardTool extends BaseBrowserToolExecutor {
               ': trusted keys go to the focused element; focus it first instead of passing selector',
           );
         }
-        if (typeof args.frameId === 'number' && args.frameId !== 0) {
-          return createErrorResponse(
-            'TRUSTED_FRAME_UNSUPPORTED: trusted keys go to the page focus, not a chosen frame',
-          );
-        }
         const combos = keys
           .split(',')
           .map((k) => k.trim())
@@ -71,6 +68,8 @@ class KeyboardTool extends BaseBrowserToolExecutor {
         await withTrustedInput(tabId, async () => {
           for (const [index, combo] of combos.entries()) {
             executionContext?.signal?.throwIfAborted();
+            if (args.frameId) await verifyFrameFocus(tabId, args.frameId, documentId);
+            inputDispatched = true;
             await dispatchKeyChord(tabId, combo);
             if (delay > 0 && index < combos.length - 1) {
               await new Promise((resolve) => setTimeout(resolve, delay));
@@ -212,9 +211,12 @@ class KeyboardTool extends BaseBrowserToolExecutor {
       };
     } catch (error) {
       console.error('Error in keyboard operation:', error);
-      return createErrorResponse(
+      const failure = createErrorResponse(
         `Error simulating keyboard events: ${error instanceof Error ? error.message : String(error)}`,
       );
+      return args.trusted
+        ? { ...failure, structuredContent: { ...failure.structuredContent, inputDispatched } }
+        : failure;
     }
   }
 }

@@ -6,6 +6,7 @@ import { TOOL_MESSAGE_TYPES } from '@/common/message-types';
 import { TIMEOUTS, ERROR_MESSAGES } from '@/common/constants';
 import { dispatchMouseClick, modifierMask, withTrustedInput } from './cdp-input';
 import { hiddenInputFailure } from '@/utils/page-visibility';
+import { prepareFrameInput } from '@/utils/frame-input';
 
 interface Coordinates {
   x: number;
@@ -21,7 +22,7 @@ interface ClickToolParams {
   timeout?: number; // Timeout in milliseconds for waiting for the element or navigation
   frameId?: number; // Target frame for ref/selector resolution
   double?: boolean; // Perform double click when true
-  trusted?: boolean; // Dispatch trusted CDP mouse input at the element center (top frame only)
+  trusted?: boolean; // Dispatch trusted CDP mouse input at the element center
   button?: 'left' | 'right' | 'middle';
   bubbles?: boolean;
   cancelable?: boolean;
@@ -58,6 +59,7 @@ class ClickTool extends BaseBrowserToolExecutor {
     } = args;
 
     console.log(`Starting click operation with options:`, args);
+    let inputDispatched = false;
 
     if (!selector && !coordinates && !args.ref) {
       return createErrorResponse(
@@ -123,12 +125,6 @@ class ClickTool extends BaseBrowserToolExecutor {
               ': trusted click takes a ref or selector, without coordinates or waitForNavigation',
           );
         }
-        // CDP mouse coordinates are top-level viewport pixels; iframe offsets are not mapped.
-        if (typeof targetFrameId === 'number' && targetFrameId !== 0) {
-          return createErrorResponse(
-            'TRUSTED_FRAME_UNSUPPORTED: trusted click only targets the top frame; use chrome_computer coordinates for iframes',
-          );
-        }
         const hidden = await hiddenInputFailure(tab.id);
         if (hidden) return hidden;
       }
@@ -144,26 +140,34 @@ class ClickTool extends BaseBrowserToolExecutor {
       executionContext?.signal?.throwIfAborted();
 
       if (args.trusted === true) {
-        const resolved = await this.sendMessageToTab(
-          tab.id,
-          {
-            action: TOOL_MESSAGE_TYPES.CLICK_ELEMENT,
-            selector: finalSelector,
-            ref: finalRef,
-            resolveOnly: true,
-          },
-          0,
-          documentId,
-        );
-        executionContext?.signal?.throwIfAborted();
         const tabId = tab.id;
-        await withTrustedInput(tabId, () =>
-          dispatchMouseClick(tabId, resolved.point, {
+        const resolved = await withTrustedInput(tabId, async () => {
+          const mapPoint = targetFrameId
+            ? await prepareFrameInput(tabId, targetFrameId, documentId)
+            : undefined;
+          // Attaching the debugger can change viewport layout; resolve only after attach.
+          const resolved = await this.sendMessageToTab(
+            tabId,
+            {
+              action: TOOL_MESSAGE_TYPES.CLICK_ELEMENT,
+              selector: finalSelector,
+              ref: finalRef,
+              resolveOnly: true,
+            },
+            targetFrameId ?? 0,
+            documentId,
+          );
+          executionContext?.signal?.throwIfAborted();
+          if (mapPoint) resolved.point = await mapPoint(resolved.point);
+          executionContext?.signal?.throwIfAborted();
+          inputDispatched = true;
+          await dispatchMouseClick(tabId, resolved.point, {
             button,
             clickCount: args.double === true ? 2 : 1,
             modifiers: modifierMask(modifiers),
-          }),
-        );
+          });
+          return resolved;
+        });
         return {
           content: [
             {
@@ -229,9 +233,12 @@ class ClickTool extends BaseBrowserToolExecutor {
       };
     } catch (error) {
       console.error('Error in click operation:', error);
-      return createErrorResponse(
+      const failure = createErrorResponse(
         `Error performing click: ${error instanceof Error ? error.message : String(error)}`,
       );
+      return args.trusted
+        ? { ...failure, structuredContent: { ...failure.structuredContent, inputDispatched } }
+        : failure;
     }
   }
 }

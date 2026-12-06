@@ -45,7 +45,13 @@ export abstract class BaseBrowserToolExecutor implements ToolExecutor {
       }
       await chrome.scripting.executeScript({
         target,
-        files,
+        files:
+          world === 'ISOLATED' &&
+          files.some((file) =>
+            /\/(accessibility-tree|click|fill|keyboard|wait)-helper\.js$/.test(file),
+          )
+            ? ['inject-scripts/dom-access.js', ...files]
+            : files,
         injectImmediately,
         world,
       } as any);

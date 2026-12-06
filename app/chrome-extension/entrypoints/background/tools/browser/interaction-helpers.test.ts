@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 
-function helper(kind: 'click' | 'fill') {
+function helper(kind: 'click' | 'fill' | 'keyboard') {
   class Element {
     isConnected = true;
     tagName = 'INPUT';
@@ -88,33 +88,103 @@ function helper(kind: 'click' | 'fill') {
     getComputedStyle: (element: Element) => ({ ...style, ...styles.get(element) }),
   };
   const file = path.resolve(__dirname, '../../../..', 'inject-scripts', kind + '-helper.js');
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
-    window,
-    document,
-    Element,
-    MouseEvent: Event,
-    Event,
-    Date,
-    CSS: { escape: (value: string) => value },
-    setTimeout,
-    chrome: {
-      runtime: {
-        onMessage: {
-          addListener: (callback: any) => {
-            listener = callback;
+  vm.runInNewContext(
+    fs.readFileSync(path.join(path.dirname(file), 'dom-access.js'), 'utf8') +
+      '\n' +
+      fs.readFileSync(file, 'utf8'),
+    {
+      window,
+      document,
+      Element,
+      HTMLElement: Element,
+      MouseEvent: Event,
+      KeyboardEvent: Event,
+      Event,
+      Date,
+      CSS: { escape: (value: string) => value },
+      setTimeout,
+      chrome: {
+        dom: { openOrClosedShadowRoot: (el: any) => el.closedRoot || null },
+        runtime: {
+          onMessage: {
+            addListener: (callback: any) => {
+              listener = callback;
+            },
           },
         },
       },
     },
-  });
+  );
   const request = (args: Record<string, unknown>) =>
     new Promise<any>((resolve) =>
-      listener({ action: kind === 'click' ? 'clickElement' : 'fillElement', ...args }, {}, resolve),
+      listener(
+        {
+          action:
+            kind === 'click'
+              ? 'clickElement'
+              : kind === 'fill'
+                ? 'fillElement'
+                : 'simulateKeyboard',
+          ...args,
+        },
+        {},
+        resolve,
+      ),
     );
   return { target, document, selection, style, styles, Element, request };
 }
 
 describe('injected interaction preconditions', () => {
+  test('sends synthetic keys to the active control inside a closed root', async () => {
+    const f = helper('keyboard');
+    const host = new f.Element();
+    host.tagName = 'DIV';
+    (host as any).closedRoot = { activeElement: f.target };
+    f.document.activeElement = host;
+    expect((await f.request({ keys: 'Enter' })).success).toBe(true);
+    expect(f.target.events).toEqual(['keydown', 'keypress', 'keyup']);
+    expect(host.events).toEqual([]);
+  });
+  test.each(['ambiguous', 'invalid', 'missing'])(
+    'answers a %s keyboard selector without dispatch',
+    async (kind) => {
+      const f = helper('keyboard');
+      if (kind === 'ambiguous')
+        f.document.querySelectorAll.mockReturnValue([f.target, new f.Element()]);
+      if (kind === 'invalid')
+        f.document.querySelectorAll.mockImplementation(() => {
+          throw new Error('Invalid selector');
+        });
+      if (kind === 'missing') f.document.querySelectorAll.mockReturnValue([]);
+      expect(await f.request({ selector: '#target', keys: 'Enter' })).toMatchObject({
+        success: false,
+        results: [],
+        error: expect.any(String),
+      });
+      expect(f.target.events).toEqual([]);
+    },
+  );
+  test.each(['click', 'fill'] as const)(
+    'reaches closed-root %s and rejects an outside overlay',
+    async (kind) => {
+      const f = helper(kind);
+      const host = new f.Element();
+      host.tagName = 'DIV';
+      const root = { host, elementFromPoint: () => f.target };
+      (host as any).closedRoot = root;
+      f.target.getRootNode = () => root as any;
+      f.document.elementFromPoint.mockReturnValue(host);
+      expect((await f.request({ ref: 'ref_1', value: 'next', resolveOnly: true })).success).toBe(
+        true,
+      );
+      f.target.events.length = 0;
+      f.document.elementFromPoint.mockReturnValue(new f.Element());
+      expect((await f.request({ ref: 'ref_1', value: 'next' })).error).toContain(
+        'NOT_INTERACTABLE',
+      );
+      expect(f.target.events).toEqual([]);
+    },
+  );
   test.each(['combobox', 'portal', 'listbox'])(
     'rejects hidden custom %s before opening',
     async (kind) => {

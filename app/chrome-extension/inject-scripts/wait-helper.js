@@ -125,7 +125,7 @@
       } catch {}
 
       try {
-        const sr = node instanceof Element ? node.shadowRoot : null;
+        const sr = window.__aebDom.shadow(node);
         if (sr && sr.children) {
           const srChildren = Array.from(sr.children);
           for (let i = srChildren.length - 1; i >= 0; i--) stack.push(srChildren[i]);
@@ -141,7 +141,7 @@
 
     for (const node of walkAllElementsDeep(rootEl)) {
       try {
-        const sr = node.shadowRoot;
+        const sr = window.__aebDom.shadow(node);
         if (sr) roots.push(sr);
       } catch {}
     }

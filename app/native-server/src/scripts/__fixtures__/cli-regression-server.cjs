@@ -28,6 +28,7 @@ let navigationGeneration = 0;
 const PROFILE_CSS =
   '.profile-used{font-weight:bold}.profile-unused-a{color:green}.profile-unused-b{margin:3px}';
 const PROFILE_FILES = {
+  '/shadow-frames': ['text/html', fixture('cli-shadow-frames.html')],
   '/input': ['text/html', fixture('cli-input.html')],
   '/controls': ['text/html', fixture('cli-controls.html')],
   '/tables': ['text/html', fixture('cli-tables.html')],

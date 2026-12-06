@@ -39,6 +39,9 @@ beforeEach(() => {
     },
     scripting: { executeScript: vi.fn(async () => []) },
     webNavigation: {
+      getFrame: vi.fn(async ({ frameId }) => ({
+        documentId: frameId === 0 ? 'top-doc' : 'iframe-doc',
+      })),
       getAllFrames: vi.fn(async () => [
         { frameId: 0, documentId: 'top-doc', url: 'https://fixture.test/' },
         { frameId: 5, documentId: 'iframe-doc', url: 'https://frame.test/' },
@@ -189,6 +192,25 @@ describe('document-targeted Chrome APIs', () => {
 
 describe('trusted click and keyboard input', () => {
   beforeEach(() => vi.mocked(cdpSessionManager.sendCommand).mockClear());
+  test.each([true, false])(
+    'checks requested iframe focus before trusted keys: focused=%s',
+    async (focused) => {
+      vi.mocked(chrome.scripting.executeScript).mockResolvedValue([
+        { result: { ok: focused } },
+      ] as any);
+      const result = await keyboardTool.execute(
+        { tabId: 7, frameId: 5, keys: 'Enter', trusted: true },
+        { documentId: 'iframe-doc' },
+      );
+      expect(result.isError).toBe(!focused);
+      expect(cdpSessionManager.sendCommand).toHaveBeenCalledTimes(focused ? 2 : 0);
+      if (!focused)
+        expect(result.structuredContent).toMatchObject({
+          code: 'NOT_INTERACTABLE',
+          inputDispatched: false,
+        });
+    },
+  );
 
   test('refuses trusted input into a hidden document before resolving or sending a click', async () => {
     vi.mocked(chrome.scripting.executeScript).mockResolvedValue([
@@ -240,7 +262,7 @@ describe('trusted click and keyboard input', () => {
   });
 
   test.each([
-    [{ frameId: 5, ref: 'ref_1' }, 'TRUSTED_FRAME_UNSUPPORTED'],
+    [{ frameId: 5, ref: 'ref_1' }, 'FRAME_CHANGED'],
     [{ coordinates: { x: 1, y: 1 } }, 'trusted click takes a ref or selector'],
   ])('rejects trusted click %j before touching the page', async (target, message) => {
     const failed = await clickTool.execute({ tabId: 7, trusted: true, ...target });
@@ -268,7 +290,6 @@ describe('trusted click and keyboard input', () => {
   test.each([
     [{ keys: 'Enter, NotAKey' }, 'unknown key'],
     [{ keys: 'Enter', selector: '#q' }, 'focus it first'],
-    [{ keys: 'Enter', frameId: 5 }, 'TRUSTED_FRAME_UNSUPPORTED'],
   ])('rejects trusted keys %j before sending any', async (args, message) => {
     const failed = await keyboardTool.execute({ tabId: 7, trusted: true, ...args });
     expect(failed.isError).toBe(true);

@@ -5,6 +5,7 @@ import vm from 'node:vm';
 
 function fixture() {
   class Element {
+    tagName = 'DIV';
     nodeType = 1;
     isConnected = true;
     hidden = false;
@@ -12,6 +13,7 @@ function fixture() {
     parentElement: Element | null = null;
     assignedSlot: Element | null = null;
     host: Element | null = null;
+    closedRoot: { children: Element[] } | null = null;
     children: Element[] = [];
     childNodes: any[] = [];
     attrs: Record<string, string> = {};
@@ -56,33 +58,40 @@ function fixture() {
   };
   let listener: any;
   const file = path.resolve(__dirname, '../../../..', 'inject-scripts/wait-helper.js');
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
-    window: { __claudeElementMap: { ref_1: new WeakRef(target) } },
-    document,
-    Element,
-    HTMLInputElement: class {},
-    HTMLTextAreaElement: class {},
-    WeakRef,
-    getComputedStyle: (el: Element) => el.style,
-    MutationObserver: class {
-      observe() {}
-      disconnect() {}
-    },
-    setTimeout,
-    clearTimeout,
-    setInterval,
-    clearInterval,
-    Date,
-    chrome: {
-      runtime: {
-        onMessage: {
-          addListener: (fn: any) => {
-            listener = fn;
+  vm.runInNewContext(
+    fs.readFileSync(path.join(path.dirname(file), 'dom-access.js'), 'utf8') +
+      '\n' +
+      fs.readFileSync(file, 'utf8'),
+    {
+      window: { __claudeElementMap: { ref_1: new WeakRef(target) } },
+      document,
+      Element,
+      HTMLElement: Element,
+      HTMLInputElement: class {},
+      HTMLTextAreaElement: class {},
+      WeakRef,
+      getComputedStyle: (el: Element) => el.style,
+      MutationObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      Date,
+      chrome: {
+        dom: { openOrClosedShadowRoot: (el: Element) => el.closedRoot },
+        runtime: {
+          onMessage: {
+            addListener: (fn: any) => {
+              listener = fn;
+            },
           },
         },
       },
     },
-  });
+  );
   const request = (args: Record<string, unknown>) =>
     new Promise<any>((resolve) => listener({ timeout: 20, ...args }, {}, resolve));
   return { body, dialog, target, document, request };
@@ -91,6 +100,20 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('wait helper visibility', () => {
+  test('waits for a selector inside a closed root and rejects hidden host content', async () => {
+    const f = fixture();
+    f.dialog.children = [];
+    f.dialog.closedRoot = { children: [f.target] };
+    f.document.querySelector = () => null;
+    f.document.querySelectorAll = () => [];
+    expect(await f.request({ action: 'waitForSelector', selector: '#target' })).toMatchObject({
+      success: true,
+    });
+    f.dialog.style.display = 'none';
+    const pending = f.request({ action: 'waitForSelector', selector: '#target' });
+    await vi.advanceTimersByTimeAsync(25);
+    expect(await pending).toMatchObject({ success: false });
+  });
   test.each(['opacity', 'visibility', 'display', 'aria-hidden', 'hidden'])(
     'a remaining dialog subtree is hidden by ancestor %s',
     async (kind) => {

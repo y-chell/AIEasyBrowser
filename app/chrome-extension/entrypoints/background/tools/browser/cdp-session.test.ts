@@ -3,6 +3,7 @@ import { cdpSessionTool } from './cdp-session';
 import { cdpBatchTool, cdpCommandTool } from './cdp';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import { clearCdpSessionsForTest } from '@/utils/cdp-event-hub';
+import { createChildStartState, holdChildStart, releaseChildStart } from '@/utils/cdp-child-start';
 
 vi.mock('@/utils/cdp-session-manager', () => ({
   cdpSessionManager: {
@@ -243,6 +244,131 @@ describe('chrome_cdp_session events', () => {
 });
 
 describe('child session routing', () => {
+  function childStartHost() {
+    return {
+      tabId: 7,
+      autoAttach: true,
+      childStart: createChildStartState(),
+      targets: new Map([
+        ['outer', { type: 'iframe', sessionId: 'outer' }],
+        ['inner', { type: 'iframe', sessionId: 'inner' }],
+        ['worker', { type: 'worker', sessionId: 'worker' }],
+      ]),
+    };
+  }
+  test('updates pause-on-start recursively and keeps it until every feature releases', async () => {
+    const host = childStartHost();
+    await holdChildStart(host, 'inject');
+    await holdChildStart(host, 'network');
+    await releaseChildStart(host, 'inject');
+    expect(cdpSessionManager.sendCommand).toHaveBeenCalledTimes(3);
+    expect(host.childStart.waitOnStart).toBe(true);
+    await releaseChildStart(host, 'network');
+    for (const id of ['outer', 'inner'])
+      expect(cdpSessionManager.sendCommand).toHaveBeenCalledWith(
+        7,
+        'Target.setAutoAttach',
+        { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        id,
+      );
+    expect(cdpSessionManager.sendCommand).toHaveBeenCalledTimes(6);
+    expect(host.childStart.waitOnStart).toBe(false);
+  });
+  test('restores root and earlier children when a nested pause-on-start update fails', async () => {
+    const host = childStartHost();
+    vi.mocked(cdpSessionManager.sendCommand).mockImplementation(
+      async (_tab, _method, params, child) => {
+        if (child === 'inner' && (params as any).waitForDebuggerOnStart)
+          throw new Error('child update failed');
+        return {};
+      },
+    );
+    await expect(holdChildStart(host, 'inject')).rejects.toThrow('child update failed');
+    expect(host.childStart.holds.size).toBe(0);
+    expect(host.childStart.waitOnStart).toBe(false);
+    expect(
+      vi
+        .mocked(cdpSessionManager.sendCommand)
+        .mock.calls.map((call) => [(call[2] as any).waitForDebuggerOnStart, call[3]]),
+    ).toEqual([
+      [true, undefined],
+      [true, 'outer'],
+      [true, 'inner'],
+      [false, undefined],
+      [false, 'outer'],
+      [false, 'inner'],
+    ]);
+  });
+  test('reports failed restoration instead of claiming child state was restored', async () => {
+    const host = childStartHost();
+    vi.mocked(cdpSessionManager.sendCommand).mockRejectedValue(new Error('connection lost'));
+    await expect(holdChildStart(host, 'inject')).rejects.toThrow('CHILD_START_SETUP_FAILED');
+    expect(host.childStart.holds.size).toBe(0);
+  });
+  test('retries an incomplete child release', async () => {
+    const host = childStartHost();
+    await holdChildStart(host, 'network');
+    vi.mocked(cdpSessionManager.sendCommand)
+      .mockResolvedValueOnce({})
+      .mockRejectedValueOnce(new Error('child failed'));
+    await expect(releaseChildStart(host, 'network')).rejects.toThrow('child failed');
+    expect(host.childStart.waitOnStart).toBe(true);
+    await releaseChildStart(host, 'network');
+    expect(host.childStart.waitOnStart).toBe(false);
+    expect(cdpSessionManager.sendCommand).toHaveBeenLastCalledWith(
+      7,
+      'Target.setAutoAttach',
+      { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+      'inner',
+    );
+  });
+  test('recursively attaches grandchildren, records parent sessions, and removes detached descendants', async () => {
+    await session({ action: 'start' });
+    emit('Target.attachedToTarget', {
+      sessionId: 'outer',
+      targetInfo: { targetId: 'A', type: 'iframe' },
+    });
+    emit(
+      'Target.attachedToTarget',
+      { sessionId: 'inner', targetInfo: { targetId: 'B', type: 'iframe' } },
+      'outer',
+    );
+    await Promise.resolve();
+    for (const id of ['outer', 'inner'])
+      expect(cdpSessionManager.sendCommand).toHaveBeenCalledWith(
+        7,
+        'Target.setAutoAttach',
+        { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        id,
+      );
+    expect(body(await session({ action: 'status' })).targets).toContainEqual(
+      expect.objectContaining({ sessionId: 'inner', parentSessionId: 'outer' }),
+    );
+    emit('Target.detachedFromTarget', { sessionId: 'outer' });
+    expect(body(await session({ action: 'status' })).targets).toEqual([]);
+  });
+  test('reports failed child setup and resumes a child attached paused', async () => {
+    await session({ action: 'start' });
+    vi.mocked(cdpSessionManager.sendCommand).mockRejectedValueOnce(
+      new Error('child attach failed'),
+    );
+    emit('Target.attachedToTarget', {
+      sessionId: 'broken',
+      targetInfo: { targetId: 'A', type: 'iframe' },
+      waitingForDebugger: true,
+    });
+    await vi.waitFor(() =>
+      expect(cdpSessionManager.sendCommand).toHaveBeenCalledWith(
+        7,
+        'Runtime.runIfWaitingForDebugger',
+        {},
+        'broken',
+      ),
+    );
+    expect(body(await session({ action: 'status' })).childStartErrors).toEqual([
+      expect.stringContaining('child attach failed'),
+    ]);
+  });
   async function startWithChild() {
     await session({ action: 'start' });
     emit('Target.attachedToTarget', {

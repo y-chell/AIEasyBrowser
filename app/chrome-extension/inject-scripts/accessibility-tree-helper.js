@@ -197,7 +197,7 @@
     // an interactive control (textarea/input/select/button/a or contenteditable).
     try {
       const anyEl = /** @type {any} */ (el);
-      const sr = anyEl && anyEl.shadowRoot ? anyEl.shadowRoot : null;
+      const sr = window.__aebDom.shadow(anyEl);
       if (sr) {
         const inner = sr.querySelector(
           'input, textarea, select, button, a[href], [contenteditable="true"], [role="button"], [role="link"], [role="textbox"], [role="combobox"], [role="searchbox"], [role="menuitem"], [role="option"], [role="switch"], [role="radio"], [role="checkbox"], [role="tab"], [role="slider"]',
@@ -293,7 +293,7 @@
       if (!node || visited.has(node)) continue;
       visited.add(node);
       try {
-        const root = /** @type {any} */ (node).shadowRoot || (node.nodeType === 9 ? node : null);
+        const root = window.__aebDom.shadow(node) || (node.nodeType === 9 ? node : null);
         if (root) {
           try {
             const hit = root.querySelector(selector);
@@ -305,7 +305,7 @@
       try {
         const children = /** @type {Element} */ (node).children || [];
         for (let i = 0; i < children.length; i++) stack.push(children[i]);
-        const sr = /** @type {any} */ (node).shadowRoot;
+        const sr = window.__aebDom.shadow(node);
         if (sr && sr.children) {
           for (let i = 0; i < sr.children.length; i++) stack.push(sr.children[i]);
         }
@@ -375,7 +375,7 @@
       visited.add(node);
 
       try {
-        const shadowRoot = /** @type {any} */ (node).shadowRoot;
+        const shadowRoot = window.__aebDom.shadow(node);
         if (shadowRoot) {
           try {
             const shadowMatches = shadowRoot.querySelectorAll(selector);
@@ -1214,7 +1214,7 @@
       for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
     } catch (_) {}
     try {
-      const sr = /** @type {any} */ (node).shadowRoot;
+      const sr = window.__aebDom.shadow(node);
       if (sr && sr.children) {
         const shadowChildren = Array.from(sr.children);
         for (let i = shadowChildren.length - 1; i >= 0; i--) stack.push(shadowChildren[i]);
@@ -1462,8 +1462,8 @@
     // Traverse shadow DOM roots (limited by maxDepth and MAX_NODES)
     try {
       const anyEl = /** @type {any} */ (el);
-      if (anyEl && anyEl.shadowRoot && depth < maxDepth) {
-        const srChildren = anyEl.shadowRoot.children || [];
+      if (window.__aebDom.shadow(anyEl) && depth < maxDepth) {
+        const srChildren = window.__aebDom.shadow(anyEl).children || [];
         for (let i = 0; i < srChildren.length; i++) {
           if (state.processed >= MAX_NODES) break;
           traverse(srChildren[i], include ? depth + 1 : depth, cfg, out, refMap, state);
@@ -2191,7 +2191,7 @@
                 for (let i = 0; i < children.length; i++) stack.push(children[i]);
               } catch {}
               try {
-                const sr = node.shadowRoot;
+                const sr = window.__aebDom.shadow(node);
                 if (sr && sr.children) {
                   for (let i = 0; i < sr.children.length; i++) stack.push(sr.children[i]);
                 }
@@ -2715,7 +2715,7 @@
                 try {
                   const children = node.children || [];
                   for (let i = 0; i < children.length; i++) stack.push(children[i]);
-                  const sr = node.shadowRoot;
+                  const sr = window.__aebDom.shadow(node);
                   if (sr && sr.children)
                     for (let i = 0; i < sr.children.length; i++) stack.push(sr.children[i]);
                 } catch {}

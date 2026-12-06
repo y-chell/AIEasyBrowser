@@ -182,7 +182,7 @@ if (window.__KEYBOARD_HELPER_INITIALIZED__) {
    */
   async function simulateKeyboard(keysSequenceString, targetElement = null, delay = 0) {
     try {
-      const element = targetElement || document.activeElement || document.body;
+      const element = targetElement || window.__aebDom.active() || document.body;
 
       if (element !== document.activeElement && typeof element.focus === 'function') {
         element.focus(); // focus() is synchronous; no settle delay needed
@@ -257,7 +257,15 @@ if (window.__KEYBOARD_HELPER_INITIALIZED__) {
     if (request.action === 'simulateKeyboard') {
       let targetEl = null;
       if (request.selector) {
-        targetEl = document.querySelector(request.selector);
+        try {
+          const matches = window.__aebDom.queryAll(request.selector);
+          if (matches.length > 1)
+            throw new Error('NOT_INTERACTABLE: keyboard selector is ambiguous');
+          targetEl = matches[0];
+        } catch (error) {
+          sendResponse({ success: false, error: error.message, results: [] });
+          return false;
+        }
         if (!targetEl) {
           sendResponse({
             success: false,

@@ -116,7 +116,7 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
           };
         }
       } else {
-        const matches = document.querySelectorAll(selector);
+        const matches = window.__aebDom.queryAll(selector);
         if (matches.length > 1)
           return {
             error:
@@ -170,7 +170,7 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
       // dispatch synthetic events through an overlay or disabled/detached control.
       if (!element || !element.isConnected)
         return { error: 'NOT_INTERACTABLE: no connected element at the click target' };
-      if (element.matches(':disabled') || element.closest('[aria-disabled="true"], [inert]')) {
+      if (window.__aebDom.blocked(element)) {
         return { error: 'NOT_INTERACTABLE: element is disabled or inert' };
       }
       if (
@@ -356,10 +356,10 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
     const centerX = x ?? rect.left + rect.width / 2;
     const centerY = y ?? rect.top + rect.height / 2;
 
-    const elementAtPoint = document.elementFromPoint(centerX, centerY);
+    const elementAtPoint = window.__aebDom.hit(centerX, centerY);
     if (!elementAtPoint) return false;
 
-    return element === elementAtPoint || element.contains(elementAtPoint);
+    return window.__aebDom.contains(element, elementAtPoint);
   }
 
   // Listen for messages from the extension

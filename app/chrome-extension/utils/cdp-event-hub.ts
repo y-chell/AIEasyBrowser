@@ -88,6 +88,7 @@ export interface HeldSession {
   nextSeq: number;
   dropped: number;
   targets: Map<string, ChildTarget>;
+  childReady: Map<string, Promise<void>>;
   scripts: ScriptTable;
   debug: DebugState;
   inject: InjectState;
@@ -151,6 +152,18 @@ async function onChildAttached(session: HeldSession, params: any) {
   const sessionId: string = params.sessionId;
   const type: string | undefined = params.targetInfo?.type;
   try {
+    if (type === 'iframe' && session.autoAttach && !session.ended) {
+      await cdpSessionManager.sendCommand(
+        session.tabId,
+        'Target.setAutoAttach',
+        {
+          autoAttach: true,
+          waitForDebuggerOnStart: session.childStart.holds.size > 0,
+          flatten: true,
+        },
+        sessionId,
+      );
+    }
     if (type === 'iframe' && session.inject.scripts.size > 0) {
       await setupInjectChild(session, sessionId);
     }
@@ -183,10 +196,22 @@ function handleEvent(source: chrome.debugger.DebuggerSession, method: string, pa
       attachedAt: Date.now(),
     });
   } else if (method === 'Target.detachedFromTarget' && params?.sessionId) {
-    session.targets.delete(params.sessionId);
+    const removed = new Set<string>([params.sessionId]);
+    for (const id of removed) {
+      for (const child of session.targets.values())
+        if (child.parentSessionId === id) removed.add(child.sessionId);
+      session.targets.delete(id);
+    }
   }
   if (method === 'Target.attachedToTarget' && params?.sessionId) {
-    void onChildAttached(session, params);
+    const ready = onChildAttached(session, params).catch((error) => {
+      noteChildStartError(
+        session.childStart,
+        `setup ${params.sessionId}: ${error instanceof Error ? error.message : error}`,
+      );
+    });
+    session.childReady.set(params.sessionId, ready);
+    void ready.finally(() => session.childReady.delete(params.sessionId));
   }
   // The script and request tables are maintained regardless of the event filter.
   trackScriptEvent(session, method, params, source.sessionId);
@@ -310,6 +335,7 @@ export async function startSession(
     nextSeq: 1,
     dropped: 0,
     targets: new Map(),
+    childReady: new Map(),
     scripts: createScriptTable(),
     debug: createDebugState(),
     inject: createInjectState(),
@@ -332,7 +358,14 @@ export async function startSession(
       throw error;
     }
   }
+  await waitForChildTargets(session);
   return session;
+}
+
+export async function waitForChildTargets(session: HeldSession): Promise<void> {
+  while (!session.ended && session.childReady.size) {
+    await Promise.all([...session.childReady.values()]);
+  }
 }
 
 /** Stops the session; returns cleanup errors instead of hiding them. */

@@ -3,6 +3,9 @@ import { javascriptTool } from './javascript';
 import { cdpSessionTool } from './cdp-session';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import { clearCdpSessionsForTest } from '@/utils/cdp-event-hub';
+import { locateFrameOwner } from '@/utils/frame-owner';
+
+vi.mock('@/utils/frame-owner', () => ({ locateFrameOwner: vi.fn(), verifyFrameOwner: vi.fn() }));
 
 vi.mock('@/utils/cdp-session-manager', () => ({
   cdpSessionManager: {
@@ -87,27 +90,37 @@ function fakeCdp(method: string, params: any = {}, sessionId?: string): any {
       return { executionContextId: ctxOf(params.frameId) };
     }
     case 'Runtime.evaluate': {
-      const owner = /window\.frames\[(\d+)\]/.exec(params.expression || '');
-      if (owner) {
-        const parent = Object.keys(cdpOf)[params.contextId - 100];
-        const child = CHILDREN[parent]?.[Number(owner[1])];
-        return {
-          result: child ? { objectId: `owner:${child}` } : { type: 'object', subtype: 'null' },
-        };
-      }
+      if (params.expression === 'document')
+        return { result: { objectId: `map:${Object.keys(cdpOf)[params.contextId - 100]}` } };
       return {
         result: { type: 'string', value: `ran:${key || 'root'}:${params.contextId ?? 'default'}` },
       };
     }
     case 'DOM.describeNode': {
+      if (params.objectId?.startsWith('map:')) {
+        const parent = params.objectId.slice(4);
+        return {
+          node: {
+            shadowRoots: [
+              { shadowRootType: 'closed', backendNodeId: 100 + Object.keys(cdpOf).indexOf(parent) },
+            ],
+          },
+        };
+      }
       if (params.objectId) return { node: { frameId: params.objectId.slice('owner:'.length) } };
       return { node: { contentDocument: { backendNodeId: params.backendNodeId + 1000 } } };
     }
     case 'DOM.getFrameOwner':
       return { backendNodeId: Object.keys(cdpOf).indexOf(params.frameId) };
     case 'DOM.resolveNode':
+      if (params.executionContextId !== undefined)
+        return { object: { objectId: `shadow:${Object.keys(cdpOf)[params.backendNodeId - 100]}` } };
       return { object: { objectId: `doc:${params.backendNodeId}` } };
     case 'Runtime.callFunctionOn':
+      if (params.objectId.startsWith('shadow:')) {
+        const child = CHILDREN[params.objectId.slice(7)]?.[params.arguments[0].value[0]];
+        return { result: child ? { objectId: `owner:${child}` } : { subtype: 'null' } };
+      }
       return { result: { type: 'string', value: `main:${params.objectId}` } };
     default:
       return {};
@@ -178,6 +191,11 @@ beforeEach(() => {
   calls = [];
   navigateDuringLookup = false;
   workerTargets = [];
+  vi.mocked(locateFrameOwner).mockImplementation(async (_tabId, documentId) => {
+    const frame = FRAMES.find((item) => item.documentId === documentId)!;
+    const parent = FRAMES.find((item) => item.frameId === frame.parent)!;
+    return ['shadow', CHILDREN[parent.cdp].indexOf(frame.cdp)];
+  });
   vi.stubGlobal('chrome', {
     tabs: {
       get: vi.fn(async (id: number) =>
@@ -241,7 +259,11 @@ async function holdSessionWithOopif(context = A) {
 
 const evaluations = () => calls.filter((call) => /evaluate|callFunctionOn/.test(call.method));
 const userEvaluation = () =>
-  evaluations().filter((call) => !/window\.frames/.test(call.params.expression || ''));
+  evaluations().filter(
+    (call) =>
+      call.params.expression !== 'document' &&
+      !call.params.functionDeclaration?.includes('indexes'),
+  );
 
 describe('chrome_javascript frame contexts', () => {
   test('top frame MAIN keeps the plain page Runtime.evaluate path', async () => {
@@ -286,7 +308,7 @@ describe('chrome_javascript frame contexts', () => {
     calls = [];
     const top = body(await run({ world: 'ISOLATED' }));
     expect(top).toMatchObject({ frameId: 0, world: 'ISOLATED', cdpFrameId: 'TOP' });
-    expect(chrome.scripting.executeScript).toHaveBeenCalledOnce();
+    expect(chrome.scripting.executeScript).not.toHaveBeenCalled();
   });
 
   test('a cross-process frame without a held session fails before evaluating anywhere', async () => {
@@ -344,10 +366,8 @@ describe('chrome_javascript frame contexts', () => {
     expect(userEvaluation()).toEqual([]);
   });
 
-  test('an owner element the lookup cannot see (shadow DOM) is not guessed', async () => {
-    vi.mocked(chrome.scripting.executeScript).mockResolvedValueOnce([
-      { frameId: 11, result: 9 },
-    ] as never);
+  test('an owner element missing after a frame position change is not guessed', async () => {
+    vi.mocked(locateFrameOwner).mockResolvedValueOnce(['shadow', 9]);
     const result = failure(await run({ frameId: 11 }));
     expect(result.error.message).toMatch(/^FRAME_MAPPING_FAILED: owner element of frame 11/);
   });

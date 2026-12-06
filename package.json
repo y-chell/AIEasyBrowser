@@ -1,6 +1,6 @@
 {
   "name": "aieasybrowser",
-  "version": "0.5.7",
+  "version": "0.5.8",
   "private": true,
   "packageManager": "pnpm@12.18.0",
   "author": "AIEasyBrowser",
@@ -48,6 +48,7 @@
     "test:cli-friction": "pnpm --filter aieasybrowser-bridge run test:cli-friction",
     "test:cli-table": "pnpm --filter aieasybrowser-bridge run test:cli-table",
     "test:cli-navigation": "pnpm --filter aieasybrowser-bridge run test:cli-navigation",
+    "test:cli-shadow-frames": "pnpm --filter aieasybrowser-bridge run test:cli-shadow-frames",
     "test:cli-insights": "pnpm --filter aieasybrowser-bridge run test:cli-insights",
     "prepare": "husky"
   },

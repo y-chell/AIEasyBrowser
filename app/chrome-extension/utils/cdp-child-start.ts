@@ -18,6 +18,7 @@ export interface ChildStartHost {
   tabId: number;
   autoAttach: boolean;
   childStart: ChildStartState;
+  targets: Map<string, { type: string; sessionId: string }>;
 }
 
 export function createChildStartState(): ChildStartState {
@@ -35,15 +36,28 @@ export function noteChildStartError(state: ChildStartState, message: string) {
   if (state.errors.length > 20) state.errors.shift();
 }
 
-async function sync(host: ChildStartHost) {
+async function sync(host: ChildStartHost, force = false) {
   const state = host.childStart;
   const wait = state.holds.size > 0;
-  if (!host.autoAttach || state.waitOnStart === wait) return;
+  if (!host.autoAttach || (!force && state.waitOnStart === wait)) return;
   await cdpSessionManager.sendCommand(host.tabId, 'Target.setAutoAttach', {
     autoAttach: true,
     waitForDebuggerOnStart: wait,
     flatten: true,
   });
+  for (const child of host.targets.values()) {
+    if (child.type === 'iframe')
+      await cdpSessionManager.sendCommand(
+        host.tabId,
+        'Target.setAutoAttach',
+        {
+          autoAttach: true,
+          waitForDebuggerOnStart: wait,
+          flatten: true,
+        },
+        child.sessionId,
+      );
+  }
   state.waitOnStart = wait;
 }
 
@@ -53,6 +67,14 @@ export async function holdChildStart(host: ChildStartHost, feature: string) {
     await sync(host);
   } catch (error) {
     host.childStart.holds.delete(feature);
+    try {
+      // A child may fail after the root or earlier children have already changed.
+      await sync(host, true);
+    } catch (cleanup) {
+      throw new Error(
+        `CHILD_START_SETUP_FAILED: ${String(error)}; restoring child start: ${String(cleanup)}`,
+      );
+    }
     throw error;
   }
 }

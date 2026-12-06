@@ -106,11 +106,10 @@ function decodeToolResult(result: BrowserToolResult, toolName: string): unknown 
             pageVisibility: payload.pageVisibility,
             ...(payload.elementState ? { elementState: payload.elementState } : {}),
             ...(payload.guidance ? { guidance: payload.guidance } : {}),
-            ...(typeof payload.inputDispatched === 'boolean'
-              ? { inputDispatched: payload.inputDispatched }
-              : {}),
           }
         : undefined;
+    if (isRecord(payload) && typeof payload.inputDispatched === 'boolean')
+      details = { ...details, inputDispatched: payload.inputDispatched };
     if (toolName === 'chrome_navigate' && isRecord(payload) && isRecord(payload.navigation))
       details = { ...details, navigation: payload.navigation };
     if (

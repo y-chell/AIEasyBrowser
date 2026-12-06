@@ -1,5 +1,6 @@
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
-import { getOwnedSession } from '@/utils/cdp-event-hub';
+import { getOwnedSession, waitForChildTargets } from '@/utils/cdp-event-hub';
+import { locateFrameOwner, verifyFrameOwner, type OwnerPath } from './frame-owner';
 
 /**
  * Maps an extension frame ID (webNavigation / scripting, a number) to its CDP frame and session.
@@ -7,10 +8,10 @@ import { getOwnedSession } from '@/utils/cdp-event-hub';
  * Chrome exposes no shared key: chrome.runtime.getFrameId is absent in content scripts (Chrome 156),
  * webNavigation documentId and CDP loaderId differ, CDP frame names come from the owner element
  * id, and two iframes may load the same URL. The mapping therefore goes through the owner element:
- * each frame on the chain reports its index in parent.frames (a read-only scripting call), and in
- * the parent's CDP session that index selects the owner element whose DOM.describeNode frameId
+ * each frame identifies its owner through WindowProxy identity, and in
+ * the parent's CDP session its DOM path selects the owner whose DOM.describeNode frameId
  * is the CDP frame. An OOPIF's CDP frame ID equals its target ID, which selects the held child
- * session. Lookups run in a hidden isolated world so page scripts cannot redirect them.
+ * session. Owner paths are checked against the node retained in the extension isolated world.
  */
 
 const MAP_WORLD = 'aeb-frame-map';
@@ -56,33 +57,12 @@ async function sessionFrames(tabId: number, sessionId: string | undefined) {
   return { rootId: frameTree.frame.id, ids };
 }
 
-/** Index of each listed frame inside its parent's window.frames, read in the frame itself. */
-async function frameIndexes(tabId: number, frameIds: number[]): Promise<Map<number, number>> {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId, frameIds },
-    world: 'ISOLATED',
-    func: () => {
-      for (let index = 0; index < parent.frames.length; index += 1) {
-        if (parent.frames[index] === window) return index;
-      }
-      return -1;
-    },
-  });
-  const indexes = new Map<number, number>();
-  for (const result of results) {
-    if (typeof result.result === 'number' && result.result >= 0) {
-      indexes.set(result.frameId, result.result);
-    }
-  }
-  return indexes;
-}
-
-/** CDP frame ID of the owner element of parent.frames[index], read in the parent's session. */
+/** Resolve an owner path including closed shadow roots in the parent's CDP session. */
 async function ownerFrameId(
   tabId: number,
   sessionId: string | undefined,
   parentCdpFrameId: string,
-  index: number,
+  path: OwnerPath,
 ): Promise<string | undefined> {
   const { executionContextId } = await send<{ executionContextId: number }>(
     tabId,
@@ -96,19 +76,58 @@ async function ownerFrameId(
       'Runtime.evaluate',
       {
         contextId: executionContextId,
-        // contentWindow comparison works for cross-origin children; querySelectorAll does not
-        // pierce shadow roots, so a frame owned by a shadow-tree element is reported unmapped.
-        expression: `(() => { const w = window.frames[${index}]; return [...document.querySelectorAll('iframe,frame,object')].find((el) => el.contentWindow === w) || null; })()`,
+        expression: 'document',
         objectGroup: MAP_GROUP,
       },
       sessionId,
     );
-    const objectId = found.result?.objectId;
+    let objectId: string | undefined = found.result?.objectId;
     if (!objectId) return undefined;
+    // Walk only the owner path, never serialize all descendants/child frame documents.
+    for (let offset = 0; offset < path.length;) {
+      if (path[offset] === 'shadow') {
+        const {
+          node,
+        }: { node?: { shadowRoots?: Array<{ shadowRootType?: string; backendNodeId: number }> } } =
+          await send(tabId, 'DOM.describeNode', { objectId, depth: 1, pierce: true }, sessionId);
+        const root = node?.shadowRoots?.find((item) => item.shadowRootType !== 'user-agent');
+        if (!root) return undefined;
+        const resolved: { object?: { objectId?: string } } = await send(
+          tabId,
+          'DOM.resolveNode',
+          {
+            backendNodeId: root.backendNodeId,
+            executionContextId,
+            objectGroup: MAP_GROUP,
+          },
+          sessionId,
+        );
+        objectId = resolved.object?.objectId;
+        offset++;
+      } else {
+        const indexes: number[] = [];
+        while (offset < path.length && typeof path[offset] === 'number')
+          indexes.push(path[offset++] as number);
+        const next = await send<{ result?: { objectId?: string } }>(
+          tabId,
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            functionDeclaration:
+              'function (indexes) { let node = this; for (const index of indexes) node = node?.children[index]; return node || null; }',
+            arguments: [{ value: indexes }],
+            objectGroup: MAP_GROUP,
+          },
+          sessionId,
+        );
+        objectId = next.result?.objectId;
+      }
+      if (!objectId) return undefined;
+    }
     const { node } = await send<{ node?: { frameId?: string } }>(
       tabId,
       'DOM.describeNode',
-      { objectId },
+      { objectId, depth: 1 },
       sessionId,
     );
     return node?.frameId;
@@ -120,7 +139,12 @@ async function ownerFrameId(
 }
 
 /** Held child session of this task for an OOPIF target; never attaches on its own. */
-function oopifSession(tabId: number, owner: string | undefined, frameId: number, targetId: string) {
+async function oopifSession(
+  tabId: number,
+  owner: string | undefined,
+  frameId: number,
+  targetId: string,
+) {
   const hint = `frame ${frameId} is in a cross-process iframe; start chrome_cdp_session on tab ${tabId} in this task first`;
   if (!owner) fail('CDP_SESSION_NOT_STARTED', `${hint} (requires a named task session)`);
   let session;
@@ -134,9 +158,9 @@ function oopifSession(tabId: number, owner: string | undefined, frameId: number,
   if (session.ended) {
     fail('CDP_SESSION_ENDED', `tab ${tabId} debugger session ended (${session.ended.reason})`);
   }
+  await waitForChildTargets(session);
   const target = [...session.targets.values()].find((item) => item.targetId === targetId);
   if (!target) {
-    // Only the root session auto-attaches, so an OOPIF nested inside another OOPIF lands here.
     fail(
       'FRAME_TARGET_NOT_ATTACHED',
       `cross-process frame ${frameId} (target ${targetId}) is not an attached child session of tab ${tabId}`,
@@ -160,7 +184,7 @@ export async function resolveFrame(
   if (!target) fail('FRAME_NOT_FOUND', `frame ${frameId} does not exist in tab ${tabId}`);
 
   const chain: number[] = [];
-  for (let id = frameId; id !== 0; ) {
+  for (let id = frameId; id !== 0;) {
     chain.unshift(id);
     const parent = byId.get(id)?.parentFrameId;
     if (parent === undefined || parent < 0) {
@@ -174,7 +198,6 @@ export async function resolveFrame(
     return { frameId: 0, cdpFrameId: root.rootId, sessionRoot: true };
   }
 
-  const indexes = await frameIndexes(tabId, chain);
   const trees = new Map<string | undefined, Awaited<ReturnType<typeof sessionFrames>>>([
     [undefined, root],
   ]);
@@ -182,21 +205,20 @@ export async function resolveFrame(
   let current = root.rootId;
   let sessionRoot = true;
   for (const id of chain) {
-    const index = indexes.get(id);
-    if (index === undefined) {
-      fail('FRAME_MAPPING_FAILED', `frame ${id} could not report its position in its parent`);
-    }
-    const next = await ownerFrameId(tabId, sessionId, current, index);
+    const child = byId.get(id)!;
+    const parent = byId.get(child.parentFrameId)!;
+    if (!child.documentId || !parent.documentId)
+      fail('FRAME_MAPPING_FAILED', 'frame document identity unavailable');
+    const path = await locateFrameOwner(tabId, child.documentId, parent.documentId);
+    const next = await ownerFrameId(tabId, sessionId, current, path);
+    await verifyFrameOwner(tabId, parent.documentId, path);
     if (!next) {
-      fail(
-        'FRAME_MAPPING_FAILED',
-        `owner element of frame ${id} was not found in its parent document (shadow DOM or a concurrent change)`,
-      );
+      fail('FRAME_MAPPING_FAILED', `owner element of frame ${id} changed in its parent document`);
     }
     if (trees.get(sessionId)!.ids.has(next)) {
       sessionRoot = false;
     } else {
-      sessionId = oopifSession(tabId, owner, id, next);
+      sessionId = await oopifSession(tabId, owner, id, next);
       const child = await sessionFrames(tabId, sessionId);
       if (child.rootId !== next) {
         fail('FRAME_MAPPING_FAILED', `child session of frame ${id} renders another frame`);
@@ -208,9 +230,11 @@ export async function resolveFrame(
   }
 
   // The positions were read before the CDP walk; a navigation in between invalidates them.
-  const after = await chrome.webNavigation.getFrame({ tabId, frameId });
-  if (!after || after.documentId !== target.documentId) {
-    fail('FRAME_CHANGED', `frame ${frameId} navigated while it was being resolved; retry`);
+  for (const id of [0, ...chain]) {
+    const after = await chrome.webNavigation.getFrame({ tabId, frameId: id });
+    if (!after || after.documentId !== byId.get(id)?.documentId) {
+      fail('FRAME_CHANGED', `frame ${id} navigated while it was being resolved; retry`);
+    }
   }
   return { frameId, cdpFrameId: current, ...(sessionId ? { sessionId } : {}), sessionRoot };
 }

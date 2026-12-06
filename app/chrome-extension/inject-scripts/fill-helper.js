@@ -30,7 +30,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
           };
         }
       } else {
-        const matches = document.querySelectorAll(selector);
+        const matches = window.__aebDom.queryAll(selector);
         if (matches.length > 1)
           return {
             error:
@@ -112,10 +112,10 @@ if (window.__FILL_HELPER_INITIALIZED__) {
       ];
 
       if (!isFillable(element)) {
-        // If the element is a custom element with open shadow root, try to find a fillable inner control
+        // A custom host can expose its fillable control through an open or closed shadow root.
         try {
           const anyEl = /** @type {any} */ (element);
-          const sr = anyEl && anyEl.shadowRoot ? anyEl.shadowRoot : null;
+          const sr = window.__aebDom.shadow(anyEl);
           if (sr) {
             // Search common fillable targets inside shadow root (breadth-first)
             const queue = Array.from(sr.children || []);
@@ -129,7 +129,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
               try {
                 const children = cur.children || [];
                 for (let i = 0; i < children.length; i++) queue.push(children[i]);
-                const innerSr = /** @type {any} */ (cur).shadowRoot;
+                const innerSr = window.__aebDom.shadow(cur);
                 if (innerSr && innerSr.children) {
                   for (let i = 0; i < innerSr.children.length; i++) queue.push(innerSr.children[i]);
                 }
@@ -156,10 +156,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         };
       }
 
-      if (
-        element.matches(':disabled') ||
-        element.closest('[aria-disabled="true"], [aria-readonly="true"], [inert]')
-      ) {
+      if (window.__aebDom.blocked(element, true)) {
         return {
           error: 'NOT_INTERACTABLE: form control is disabled, readonly, or inert',
           elementInfo,
@@ -522,10 +519,11 @@ if (window.__FILL_HELPER_INITIALIZED__) {
     const centerX = (Math.max(0, rect.left) + Math.min(window.innerWidth, rect.right)) / 2;
     const centerY = (Math.max(0, rect.top) + Math.min(window.innerHeight, rect.bottom)) / 2;
 
-    const elementAtPoint = element.getRootNode().elementFromPoint(centerX, centerY);
+    if (window.__aebDom.blocked(element)) return false;
+    const elementAtPoint = window.__aebDom.hit(centerX, centerY);
     if (!elementAtPoint) return false;
 
-    return element === elementAtPoint || element.contains(elementAtPoint);
+    return window.__aebDom.contains(element, elementAtPoint);
   }
 
   // Listen for messages from the extension

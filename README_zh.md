@@ -176,7 +176,9 @@ aieasybrowser --session research open 'https://github.com/y-chell/AIEasyBrowser'
 
 `open --expect` 先观察顶层导航提交，再检查条件，最后在 `result.page` 返回带 ref 的扫描。`--selector` 限定顶层扫描区域，`--no-scan` 只等待；两者不能同时使用。普通 `open` 仍只请求导航。复用已打开的 URL 时不重新导航，但仍检查条件。`navigationStatus:"committed"` 和 `commit` 表示已观察到浏览器提交，不代表站点数据加载完成，后者由显式条件确认；同 URL 重载也不会把旧文档提前当成成功。整个流程共享 `--timeout`。导航请求发出后，等待或扫描失败仍保留 `actionStatus:"completed"`、选中的标签及 `error.details.navigation`；观察该标签，不要因检查失败重新打开页面。
 
-已知目标区域时，用 `scan --selector 'main'` 限定扫描范围。选择器必须在指定 frame 的文档中唯一匹配（默认顶层，子 frame 用 `--frame <id>`）；只遍历该容器及后代，包括开放的 Shadow DOM，不进入 iframe 的子文档。返回的 `scope` 标明范围，`truncated:false` 只表示这个范围内没有被预算截断。选择器无效、不存在或匹配多个容器分别返回 `SCAN_SCOPE_INVALID`、`SCAN_SCOPE_NOT_FOUND`、`SCAN_SCOPE_AMBIGUOUS`。动作和等待后的自动扫描沿用该范围；直接执行不带选择器的 `scan`、`use` 或 `open` 清除范围。优先使用稳定容器，避免依赖选中状态的 class。容器外的 portal 菜单不在局部扫描内，需要整页扫描。若动作已经完成但容器随后消失或不再匹配，扫描失败仍保留 `actionStatus:"completed"`，不要重放动作。
+已知目标区域时，用 `scan --selector 'main'` 限定扫描范围。选择器必须在指定 frame 的文档中唯一匹配（默认顶层，子 frame 用 `--frame <id>`）；只遍历该容器及后代，包括开放和闭合的 Shadow DOM，不进入 iframe 的子文档。返回的 `scope` 标明范围，`truncated:false` 只表示这个范围内没有被预算截断。选择器无效、不存在或匹配多个容器分别返回 `SCAN_SCOPE_INVALID`、`SCAN_SCOPE_NOT_FOUND`、`SCAN_SCOPE_AMBIGUOUS`。动作和等待后的自动扫描沿用该范围；直接执行不带选择器的 `scan`、`use` 或 `open` 清除范围。优先使用稳定容器，避免依赖选中状态的 class。容器外的 portal 菜单不在局部扫描内，需要整页扫描。若动作已经完成但容器随后消失或不再匹配，扫描失败仍保留 `actionStatus:"completed"`，不要重放动作。
+
+页面创建的闭合 Shadow DOM 已接入扫描、CSS 查询、等待、ref 点击和填写，通过 Chrome 扩展 DOM API 访问，页面的 shadow 模式保持不变；不遍历浏览器原生控件的内部实现。`click <ref> --trusted` 支持多层同站或跨站 iframe，也支持位于闭合根内的 iframe 宿主。它先附加 debugger 再测量，滚动祖先容器，换算边框和二维 CSS 变换，并检查祖先遮挡；文档变化或宿主被替换时，在发送输入前拒绝执行。点击无需手动持有 CDP 会话。向 iframe 发送可信按键时，先可信点击其中的控件；若点击用了 `--no-scan`，重新扫描该 frame，再执行 `press <keys> --frame <id> --trusted`。frame 未取得键盘焦点会直接报错。跨站 frame 的 CDP `eval --frame` 仍需要当前任务持有会话；会话会逐层附加嵌套 iframe，设置失败记录在 `childStartErrors`。
 
 `scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。原生下拉框选择后按顺序触发 `input`、`change`，完整页面树读取当前选项，精简扫描仍不回显表单值。
 
@@ -235,7 +237,7 @@ aieasybrowser --session research view --full
 - 文档已知隐藏时，高层鼠标操作返回 `PAGE_HIDDEN`、`inputDispatched:false` 和 `actionStatus:"not_started"`，不会发送输入或自动模拟焦点。用 `use --focus` 检查窗口和标签状态；若返回 `presentation_unavailable`，说明窗口已恢复并聚焦、标签已激活，但文档仍不可见。
 - 没有 JS 覆盖率和 heap snapshot：Chrome 不向扩展开放 Profiler 和 HeapProfiler。CSS 覆盖率、CPU profile 和按构造器的实例计数可以用。
 - WebSocket 二进制帧原样返回，不做 zlib/brotli 解压。
-- 跨站 iframe 里的 trusted 点击不稳定，有时只到达 iframe 容器，原因未定位。
+- iframe 的可信点击遇到透视、三维变换或独立的 CSS `rotate`/`scale` 属性时返回 `FRAME_TRANSFORM_UNSUPPORTED`；支持写在 CSS `transform` 属性中的二维变换。frame 映射使用短暂的窗口消息交互，页面若拦截这些消息，可能返回 `FRAME_MAPPING_FAILED`。
 - 调试会话长时间持有后，`stop` 偶尔超时，原因未定位。
 - 调试类工具运行期间，Chrome 顶部会显示调试提示条。
 

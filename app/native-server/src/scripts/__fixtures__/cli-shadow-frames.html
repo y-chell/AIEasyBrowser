@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Closed shadow and nested frames</title>
+  <style>
+    body {
+      margin: 19px;
+    }
+    iframe {
+      width: 650px;
+      height: 470px;
+      border: 7px solid teal;
+    }
+    #host {
+      display: block;
+      margin: 25px;
+    }
+  </style>
+  <div id="host"></div>
+  <script>
+    const depth = Number(new URLSearchParams(location.search).get('depth') || 0);
+    const root = document.querySelector('#host').attachShadow({ mode: 'closed' });
+    const inner = document.createElement('section');
+    root.append(inner);
+    const closed = inner.attachShadow({ mode: 'closed' });
+    closed.innerHTML =
+      '<style>button,input,select { margin:8px; padding:10px; } iframe { width:650px; height:470px; border:7px solid teal; }</style>' +
+      '<button id="action">Closed action ' +
+      depth +
+      '</button>' +
+      '<input id="editor" aria-label="Closed editor ' +
+      depth +
+      '">' +
+      '<select id="choice" aria-label="Closed choice"><option>First</option><option>Second</option></select>';
+    window.events = [];
+    const record = (event) => {
+      const value = {
+        depth,
+        type: event.type,
+        trusted: event.isTrusted,
+        id: event.target.id,
+        value: event.target.value || '',
+        key: event.key,
+      };
+      events.push(value);
+      top.postMessage({ fixtureEvent: value }, '*');
+    };
+    for (const type of ['click', 'input', 'change', 'keydown'])
+      closed.addEventListener(type, record);
+    window.received = [];
+    addEventListener('message', (event) => {
+      if (event.data?.fixtureEvent) received.push(event.data.fixtureEvent);
+    });
+    window.setCover = (show) => {
+      document.querySelector('#cover')?.remove();
+      if (show) {
+        const overlay = document.createElement('div');
+        overlay.id = 'cover';
+        overlay.style = 'position:fixed;inset:0;background:#7778;z-index:999999';
+        document.body.append(overlay);
+      }
+    };
+    if (depth < 3) {
+      const frame = document.createElement('iframe');
+      frame.id = 'child';
+      const next = new URL(location.href);
+      next.hostname = location.hostname === '127.0.0.1' ? 'localhost' : '127.0.0.1';
+      next.search = '?depth=' + (depth + 1);
+      frame.src = next.href;
+      frame.style = 'transform:scale(0.83) rotate(3deg);transform-origin:0 0;margin-top:450px';
+      closed.append(frame);
+    }
+    window.fixtureReady = true;
+  </script>
+</html>

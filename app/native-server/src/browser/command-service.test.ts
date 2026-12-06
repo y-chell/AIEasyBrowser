@@ -374,6 +374,28 @@ describe('combined input, expectation and optional view', () => {
 });
 
 describe('named CLI browser workflows', () => {
+  test.each([false, true])(
+    'preserves frame input dispatch evidence without visibility data: %s',
+    async (inputDispatched) => {
+      const ref = await selectedScan();
+      send.mockResolvedValueOnce(
+        success({
+          success: false,
+          code: 'FRAME_CHANGED',
+          error: 'FRAME_CHANGED: fixture',
+          inputDispatched,
+        }),
+      );
+      expect(
+        await run({ command: 'act', actions: [{ op: 'click', ref, trusted: true }] }),
+      ).toMatchObject({
+        ok: false,
+        actionStatus: inputDispatched ? 'unknown' : 'not_started',
+        completed: 0,
+        error: { code: 'FRAME_CHANGED', details: { inputDispatched } },
+      });
+    },
+  );
   test('open waits after commit and scans the returned tab in one workflow', async () => {
     const oldRef = await selectedScan();
     send.mockClear();

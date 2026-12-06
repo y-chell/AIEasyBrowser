@@ -469,6 +469,7 @@ describe('chrome_cdp_network interception', () => {
     attach('WORKER-2', 'worker', true);
     await flush();
     expect(calls.map(at).filter((entry) => entry.endsWith('OOPIF-2'))).toEqual([
+      'Target.setAutoAttach@OOPIF-2',
       'Network.enable@OOPIF-2',
       'Fetch.enable@OOPIF-2',
       'Runtime.runIfWaitingForDebugger@OOPIF-2',

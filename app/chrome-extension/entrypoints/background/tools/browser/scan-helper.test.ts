@@ -12,6 +12,7 @@ function fixture() {
     childNodes: unknown[] = [];
     parentNode: Element | ShadowRoot | Document | null = null;
     shadowRoot: ShadowRoot | null = null;
+    closedRoot: ShadowRoot | null = null;
     assignedSlot: Element | null = null;
     nodeType = 1;
     style = {
@@ -184,21 +185,30 @@ function fixture() {
     '../../../..',
     'inject-scripts/accessibility-tree-helper.js',
   );
-  vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
-    window,
-    document,
-    location: { href: 'https://fixture.test/' },
-    Element,
-    ShadowRoot,
-    Document,
-    Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
-    WeakRef,
-    CSS: { escape: (value: string) => value },
-    performance,
-    chrome: {
-      runtime: { onMessage: { addListener: (callback: typeof listener) => (listener = callback) } },
+  vm.runInNewContext(
+    fs.readFileSync(path.join(path.dirname(file), 'dom-access.js'), 'utf8') +
+      '\n' +
+      fs.readFileSync(file, 'utf8'),
+    {
+      window,
+      document,
+      location: { href: 'https://fixture.test/' },
+      Element,
+      HTMLElement: Element,
+      ShadowRoot,
+      Document,
+      Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
+      WeakRef,
+      CSS: { escape: (value: string) => value },
+      performance,
+      chrome: {
+        dom: { openOrClosedShadowRoot: (el: Element) => el.shadowRoot || el.closedRoot },
+        runtime: {
+          onMessage: { addListener: (callback: typeof listener) => (listener = callback) },
+        },
+      },
     },
-  });
+  );
   const request = (payload: Record<string, unknown>, success = true) => {
     let response: any;
     listener(payload, {}, (value) => (response = value));
@@ -225,6 +235,33 @@ function ids(result: any): string[] {
 }
 
 describe('compact scan discovery before truncation', () => {
+  test('does not traverse browser-native input internals as page content', () => {
+    const p = fixture();
+    const input = p.element('input', 'password');
+    input.attrs.type = 'password';
+    const internal = p.element('button', 'private-native-control');
+    p.shadow(input, internal);
+    input.closedRoot = input.shadowRoot;
+    input.shadowRoot = null;
+    p.document.body.append(input);
+    expect(ids(p.scan())).toContain('password');
+    expect(ids(p.scan())).not.toContain('private-native-control');
+  });
+  test('discovers nested closed roots without exposing them as open roots', () => {
+    const p = fixture();
+    const host = p.element('div', 'closed-host');
+    const inner = p.element('div', 'inner-host');
+    p.shadow(inner, p.element('button', 'closed-button'));
+    inner.closedRoot = inner.shadowRoot;
+    inner.shadowRoot = null;
+    p.shadow(host, inner);
+    host.closedRoot = host.shadowRoot;
+    host.shadowRoot = null;
+    p.document.body.append(host);
+    expect(ids(p.scan())).toContain('closed-button');
+    host.style.display = 'none';
+    expect(ids(p.scan())).not.toContain('closed-button');
+  });
   test('scopes controls, text, forms, overlays and iframe summaries to one subtree', () => {
     const p = fixture();
     const inside = p.element('section', 'inside');
