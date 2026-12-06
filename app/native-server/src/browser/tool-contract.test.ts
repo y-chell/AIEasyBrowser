@@ -260,11 +260,11 @@ describe('direct browser capability contracts', () => {
     };
     for (const tool of TOOL_SCHEMAS) visit(tool.inputSchema);
     expect(counts).toEqual({
-      type: 622,
+      type: 623,
       properties: 63,
       required: 58,
       additionalProperties: 63,
-      description: 519,
+      description: 520,
       enum: 55,
       oneOf: 5,
       items: 11,

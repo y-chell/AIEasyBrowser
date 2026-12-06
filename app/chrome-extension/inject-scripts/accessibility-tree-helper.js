@@ -798,6 +798,18 @@
       if (tag === 'select') {
         const select = /** @type {HTMLSelectElement} */ (el);
         attrs.optionCount = select.options ? select.options.length : 0;
+        if (!attrs.autofill.protected) {
+          attrs.options = Array.from(select.options || [])
+            .slice(0, 20)
+            .map((option) => ({
+              label: compactText(option.label || option.text || '', 120),
+              value: String(option.value || '').slice(0, 120),
+              ...(option.disabled || option.closest('optgroup[disabled]')
+                ? { disabled: true }
+                : {}),
+            }));
+          attrs.optionsTruncated = attrs.optionCount > 20;
+        }
       }
     }
     if (

@@ -2470,7 +2470,7 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
   {
     name: TOOL_NAMES.BROWSER.FILL,
     description:
-      'Fill a form control or replace all text in a contenteditable host, including multiple paragraphs. Supports input, textarea, select, checkbox, and radio. Use a CSS selector, XPath or ref. For autofill/password-protected fields that require foreground input, focus first and use chrome_keyboard if synthetic fill is ignored.',
+      'Fill a form control or replace all text in a contenteditable host, including multiple paragraphs. Supports input, textarea, select, checkbox, and radio. Set selectOption to select a native option or open and choose from an explicitly linked ARIA listbox. Use a CSS selector, XPath or ref. For autofill/password-protected fields that require foreground input, focus first and use chrome_keyboard if synthetic fill is ignored.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -2491,6 +2491,11 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
           type: ['string', 'number', 'boolean'],
           description:
             'Value to fill. For text inputs: string. For checkboxes/radios: boolean. For selects: option value or text.',
+        },
+        selectOption: {
+          type: 'boolean',
+          description:
+            'Choose an exact option value or label instead of typing. Supports native select and ARIA combobox/haspopup=listbox with aria-controls or aria-owns. Opens once and waits up to 2 seconds for linked options. Errors after opening require observation before retrying.',
         },
         tabId: {
           type: 'number',

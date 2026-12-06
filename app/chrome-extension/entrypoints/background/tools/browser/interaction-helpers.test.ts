@@ -15,9 +15,24 @@ function helper(kind: 'click' | 'fill') {
     readOnly = false;
     disabled = false;
     inert = false;
+    attrs: Record<string, string> = {};
+    children: Element[] = [];
+    parentElement: Element | null = null;
+    click = vi.fn();
     isContentEditable = false;
     getRootNode() {
       return document;
+    }
+    getAttribute(name: string) {
+      return this.attrs[name] ?? null;
+    }
+    setAttribute(name: string, value: string) {
+      this.attrs[name] = value;
+    }
+    querySelectorAll(selector: string) {
+      return this.children.filter(
+        (child) => selector === '[role="option"]' && child.attrs.role === 'option',
+      );
     }
     events: string[] = [];
     getBoundingClientRect() {
@@ -54,9 +69,11 @@ function helper(kind: 'click' | 'fill') {
     createRange: () => ({ selectNodeContents: vi.fn() }),
     execCommand: vi.fn(() => true),
     querySelectorAll: vi.fn(() => [target]),
+    getElementById: vi.fn((_id: string): Element | null => null),
     elementFromPoint: vi.fn(() => target),
   };
   const style = { display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto' };
+  const styles = new Map<Element, Partial<typeof style>>();
   let listener: any;
   class Event {
     constructor(public type: string) {}
@@ -65,7 +82,7 @@ function helper(kind: 'click' | 'fill') {
     __claudeElementMap: { ref_1: { deref: () => target } },
     innerWidth: 800,
     innerHeight: 600,
-    getComputedStyle: () => style,
+    getComputedStyle: (element: Element) => ({ ...style, ...styles.get(element) }),
   };
   const file = path.resolve(__dirname, '../../../..', 'inject-scripts', kind + '-helper.js');
   vm.runInNewContext(fs.readFileSync(file, 'utf8'), {
@@ -74,6 +91,7 @@ function helper(kind: 'click' | 'fill') {
     Element,
     MouseEvent: Event,
     Event,
+    CSS: { escape: (value: string) => value },
     setTimeout,
     chrome: {
       runtime: {
@@ -89,7 +107,7 @@ function helper(kind: 'click' | 'fill') {
     new Promise<any>((resolve) =>
       listener({ action: kind === 'click' ? 'clickElement' : 'fillElement', ...args }, {}, resolve),
     );
-  return { target, document, selection, style, request };
+  return { target, document, selection, style, styles, Element, request };
 }
 
 describe('injected interaction preconditions', () => {
@@ -149,6 +167,18 @@ describe('injected interaction preconditions', () => {
     expect(fixture.target.value).toBe('new');
     expect(fixture.target.events).toContain('change');
   });
+  test('scrolls an offscreen fill target into view before hit testing', async () => {
+    const f = helper('fill');
+    const rect = f.target.getBoundingClientRect();
+    let offscreen = true;
+    f.target.getBoundingClientRect = () =>
+      offscreen ? { ...rect, top: 2000, bottom: 2040 } : rect;
+    f.target.scrollIntoView = () => {
+      offscreen = false;
+    };
+    expect((await f.request({ ref: 'ref_1', value: 'visible now' })).success).toBe(true);
+    expect(f.target.value).toBe('visible now');
+  });
   test.each(['next', 'Next version'])(
     'updates an input-bound select model using %s',
     async (value) => {
@@ -181,6 +211,140 @@ describe('injected interaction preconditions', () => {
     expect(f.target.value).toBe('unchanged');
     expect(f.target.events).toEqual([]);
   });
+  test('selectOption rejects disabled native choices and preserves the current value', async () => {
+    const f = helper('fill');
+    Object.assign(f.target, {
+      tagName: 'SELECT',
+      options: [
+        { value: 'enabled', text: 'Enabled', disabled: false },
+        { value: 'blocked', text: 'Blocked', disabled: true },
+      ],
+    });
+    const result = await f.request({ ref: 'ref_1', value: 'Blocked', selectOption: true });
+    expect(result.error).toContain('enabled');
+    expect(f.target.value).toBe('unchanged');
+    expect(f.target.events).toEqual([]);
+  });
+  test('selectOption chooses a native option by label with one input/change pair', async () => {
+    const f = helper('fill');
+    Object.assign(f.target, {
+      tagName: 'SELECT',
+      options: [{ value: 'next', text: 'Next version', disabled: false }],
+    });
+    expect(
+      (await f.request({ ref: 'ref_1', value: 'Next version', selectOption: true })).success,
+    ).toBe(true);
+    expect(f.target.value).toBe('next');
+    expect(f.target.events).toEqual(['input', 'change']);
+  });
+  test.each(['duplicate', 'disabled group', 'multiple', 'case mismatch'])(
+    'rejects native select %s without changing selection',
+    async (state) => {
+      const f = helper('fill');
+      const option = {
+        value: 'next',
+        text: 'Next',
+        parentElement: { disabled: state === 'disabled group' },
+      };
+      Object.assign(f.target, {
+        tagName: 'SELECT',
+        multiple: state === 'multiple',
+        options: state === 'duplicate' ? [option, { value: 'other', text: 'Next' }] : [option],
+      });
+      expect(
+        (
+          await f.request({
+            ref: 'ref_1',
+            selectOption: true,
+            value: state === 'case mismatch' ? 'next version' : 'Next',
+          })
+        ).error,
+      ).toBeTruthy();
+      expect(f.target.value).toBe('unchanged');
+      expect(f.target.events).toEqual([]);
+    },
+  );
+  test('select rejects a text input and an unlinked combobox before clicking', async () => {
+    const f = helper('fill');
+    expect((await f.request({ ref: 'ref_1', selectOption: true, value: 'Next' })).error).toContain(
+      'NOT_INTERACTABLE',
+    );
+    f.target.attrs.role = 'combobox';
+    expect((await f.request({ ref: 'ref_1', selectOption: true, value: 'Next' })).error).toContain(
+      'aria-controls',
+    );
+    expect(f.target.click).not.toHaveBeenCalled();
+  });
+  test.each([
+    'already open',
+    'hidden popup',
+    'async options',
+    'readonly',
+    'self listbox',
+    'aria owns',
+  ])('selects an exact linked ARIA option: %s', async (state) => {
+    const f = helper('fill');
+    const popup = state === 'self listbox' ? f.target : new f.Element();
+    popup.attrs.role = 'listbox';
+    const option = new f.Element();
+    option.attrs.role = 'option';
+    option.textContent = 'Next version';
+    option.attrs['data-value'] = 'next';
+    if (state !== 'self listbox') {
+      f.target.attrs.role = 'combobox';
+      f.target.attrs[state === 'aria owns' ? 'aria-owns' : 'aria-controls'] = 'choices';
+    }
+    f.target.readOnly = state === 'readonly';
+    f.document.getElementById.mockImplementation((id: string) =>
+      id === 'choices' ? popup : (null as any),
+    );
+    f.document.elementFromPoint.mockReturnValue(option);
+    popup.contains = (other) => other === popup || other === option;
+    f.target.contains = (other) => other === f.target || other === option;
+    if (state === 'hidden popup') {
+      f.styles.set(popup, { display: 'none' });
+      f.target.click.mockImplementation(() => {
+        f.styles.delete(popup);
+      });
+    }
+    popup.children = state === 'async options' ? [] : [option];
+    if (state === 'async options')
+      setTimeout(() => {
+        popup.children = [option];
+      }, 5);
+    const result = await f.request({ ref: 'ref_1', value: 'Next version', selectOption: true });
+    expect(result).toMatchObject({ success: true });
+    expect(option.click).toHaveBeenCalledOnce();
+    expect(f.target.click).toHaveBeenCalledTimes(state === 'hidden popup' ? 1 : 0);
+    expect(f.target.value).toBe('unchanged');
+  });
+  test.each(['duplicate', 'disabled', 'covered', 'unlinked option'])(
+    'does not click an ARIA option that is %s',
+    async (state) => {
+      const f = helper('fill');
+      f.target.attrs.role = 'combobox';
+      f.target.attrs['aria-controls'] = 'choices';
+      const popup = new f.Element();
+      popup.attrs.role = 'listbox';
+      const option = new f.Element();
+      option.attrs.role = 'option';
+      option.textContent = 'Next';
+      option.inert = state === 'disabled';
+      popup.children =
+        state === 'unlinked option' ? [] : state === 'duplicate' ? [option, option] : [option];
+      f.document.getElementById.mockImplementation((id: string) =>
+        id === 'choices' ? popup : (null as any),
+      );
+      f.document.elementFromPoint.mockReturnValue(popup);
+      f.target.contains = () => true;
+      // Covering the option leaves the popup visible.
+      popup.contains = () => true;
+      const result = await f.request({ ref: 'ref_1', value: 'Next', selectOption: true });
+      expect(result.error).toBeTruthy();
+      expect(result.error).not.toContain('NOT_INTERACTABLE:');
+      expect(option.click).not.toHaveBeenCalled();
+    },
+  );
   test('hit-tests the visible part of a tall editable host', async () => {
     const f = helper('fill');
     Object.assign(f.target, { tagName: 'DIV', isContentEditable: true });

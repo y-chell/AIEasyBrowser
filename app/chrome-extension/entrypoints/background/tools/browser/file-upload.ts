@@ -85,6 +85,7 @@ interface UploadSessionRecord {
   accept?: string;
   disabled?: boolean;
   eventsDispatched?: string[];
+  eventSource?: 'browser';
   acceptMismatch?: boolean;
   warnings?: string[];
   error?: string;
@@ -241,56 +242,6 @@ function hasAcceptMismatch(files: string[], accept?: string): boolean {
     const extension = getFileExtension(file);
     return extension !== '' && !extensionRules.includes(extension);
   });
-}
-
-async function dispatchFileInputEvents(
-  tabId: number,
-  selector: string,
-): Promise<UploadEventDispatchResult> {
-  const injected = await chrome.scripting.executeScript({
-    target: { tabId } as chrome.scripting.InjectionTarget,
-    world: 'MAIN',
-    func: (querySelector: string) => {
-      try {
-        const element = document.querySelector(querySelector);
-        if (!element) {
-          return { found: false, dispatchedEvents: [] };
-        }
-
-        const dispatchedEvents: string[] = [];
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-        dispatchedEvents.push('input');
-        element.dispatchEvent(new Event('change', { bubbles: true }));
-        dispatchedEvents.push('change');
-
-        if (element instanceof HTMLElement) {
-          element.blur();
-          element.dispatchEvent(new Event('blur'));
-          dispatchedEvents.push('blur');
-        }
-
-        return { found: true, dispatchedEvents };
-      } catch (error) {
-        return {
-          found: false,
-          dispatchedEvents: [],
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-    },
-    args: [selector],
-  });
-
-  const result = Array.isArray(injected) ? injected[0]?.result : undefined;
-  if (!result || typeof result !== 'object') {
-    return {
-      found: false,
-      dispatchedEvents: [],
-      error: 'Failed to dispatch upload input/change events',
-    };
-  }
-
-  return result as UploadEventDispatchResult;
 }
 
 async function createTemporaryFileInput(
@@ -563,8 +514,6 @@ class FileUploadTool extends BaseBrowserToolExecutor {
     } = args;
     const mode: UploadMode = args.mode === 'dragDrop' ? 'dragDrop' : 'fileInput';
 
-    console.log(`Starting file upload operation with options:`, args);
-
     if (!selector) {
       return createErrorResponse('Selector is required for file upload');
     }
@@ -792,11 +741,8 @@ class FileUploadTool extends BaseBrowserToolExecutor {
         });
       });
 
-      const eventsResult = await dispatchFileInputEvents(tabId, selector);
-      if (eventsResult.error) {
-        warnings.push(eventsResult.error);
-      }
-
+      // DOM.setFileInputFiles emits trusted input/change. A second synthetic
+      // pair can start duplicate uploads or send an empty list after a reset.
       const inspection = await inspectFileInputStatus(tabId, selector);
       const completedAt = Date.now();
       const finalMultiple = inspection.multiple ?? preInspection.multiple ?? multiple;
@@ -808,9 +754,7 @@ class FileUploadTool extends BaseBrowserToolExecutor {
         warnings.push(`File extension may not match accept="${finalAccept}"`);
       }
 
-      if (inspection.found && inspection.isFileInput && inspection.inputState !== 'selected') {
-        warnings.push(`File input state is "${inspection.inputState}" after upload`);
-      }
+      if (inspection.error) warnings.push(inspection.error);
 
       const session: UploadSessionRecord = {
         uploadId,
@@ -827,7 +771,7 @@ class FileUploadTool extends BaseBrowserToolExecutor {
         accept: finalAccept,
         disabled: finalDisabled,
         multiple: finalMultiple,
-        eventsDispatched: eventsResult.dispatchedEvents,
+        eventSource: 'browser',
         acceptMismatch,
         warnings,
       };
@@ -839,7 +783,7 @@ class FileUploadTool extends BaseBrowserToolExecutor {
             type: 'text',
             text: JSON.stringify({
               success: true,
-              message: 'File(s) uploaded successfully',
+              message: 'File selection dispatched; verify the page upload result',
               uploadId,
               status: 'completed',
               mode,
@@ -848,13 +792,13 @@ class FileUploadTool extends BaseBrowserToolExecutor {
               triggerResult,
               tabId,
               filesRequested: files,
-              fileCount: inspection.fileCount ?? files.length,
+              fileCount: inspection.fileCount,
               selectedFiles: inspection.files || [],
               inputState: inspection.inputState,
               accept: finalAccept,
               disabled: finalDisabled,
               multiple: finalMultiple,
-              eventsDispatched: eventsResult.dispatchedEvents,
+              eventSource: 'browser',
               acceptMismatch,
               warnings,
               startedAt,
@@ -1017,6 +961,7 @@ class UploadStatusTool extends BaseBrowserToolExecutor {
               disabled: liveStatus?.disabled ?? session?.disabled,
               multiple: liveStatus?.multiple ?? session?.multiple,
               eventsDispatched: session?.eventsDispatched || [],
+              eventSource: session?.eventSource,
               acceptMismatch: session?.acceptMismatch,
               warnings: session?.warnings || [],
               liveCheckError,

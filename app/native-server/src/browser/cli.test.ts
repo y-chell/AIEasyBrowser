@@ -338,6 +338,10 @@ describe('browser CLI grammar and HTTP transport', () => {
       { command: 'act', actions: [{ op: 'click', ref: 'ref', double: false, trusted: true }] },
     ],
     [
+      ['select', 'ref', 'Next version'],
+      { command: 'act', actions: [{ op: 'select', ref: 'ref', value: 'Next version' }] },
+    ],
+    [
       ['press', 'Enter', '--trusted'],
       { command: 'act', actions: [{ op: 'press', keys: 'Enter', trusted: true }] },
     ],

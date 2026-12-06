@@ -268,6 +268,58 @@ describe('compact scan discovery before truncation', () => {
       { kind: 'status', text: 'Not checked in', selector: '#other-notice' },
     ]);
   });
+  test('includes bounded native select choices without leaking field text', () => {
+    const p = fixture();
+    const select = p.element('select', 'version');
+    const first = p.element('option', 'first');
+    first.textContent = 'First version';
+    (first as any).label = 'First version';
+    (first as any).value = 'first';
+    const second = p.element('option', 'second');
+    second.textContent = 'Second version';
+    (second as any).label = 'Second version';
+    (second as any).value = 'second';
+    (second as any).disabled = true;
+    select.append(first, second);
+    Object.assign(select, { options: [first, second], selectedIndex: 0, value: 'first' });
+    p.document.body.append(select);
+    const result = p.scan();
+    const found = result.elements.find((item: any) => item.attrs.id === 'version');
+    expect(found.text).toBe('');
+    expect(found.attrs).toMatchObject({
+      optionCount: 2,
+      options: [
+        { label: 'First version', value: 'first' },
+        { label: 'Second version', value: 'second', disabled: true },
+      ],
+      optionsTruncated: false,
+    });
+  });
+  test.each([0, 20, 21])('bounds a native select with %s options', (count) => {
+    const p = fixture();
+    const select = p.element('select', 'version');
+    const options = Array.from({ length: count }, (_, index) => {
+      const option = p.element('option', 'option-' + index);
+      Object.assign(option, { label: 'Choice ' + index, value: String(index) });
+      return option;
+    });
+    Object.assign(select, { options });
+    p.document.body.append(select);
+    const attrs = p.scan().elements[0].attrs;
+    expect(attrs.options).toHaveLength(Math.min(count, 20));
+    expect(attrs.optionCount).toBe(count);
+    expect(attrs.optionsTruncated).toBe(count > 20);
+  });
+  test('omits option labels and values for protected selects', () => {
+    const p = fixture();
+    const select = p.element('select', 'protected');
+    select.attrs.autocomplete = 'cc-number';
+    Object.assign(select, { options: [{ label: 'Private choice', value: 'private' }] });
+    p.document.body.append(select);
+    const attrs = p.scan().elements[0].attrs;
+    expect(attrs.autofill.protected).toBe(true);
+    expect(attrs).not.toHaveProperty('options');
+  });
   test.each([
     [0, 0, false],
     [0, 1, true],

@@ -880,6 +880,84 @@ describe('named CLI browser workflows', () => {
     await run({ command: 'act', actions: [{ op: 'click', ref: plain }], scan: false });
     expect(send.mock.calls[0][0].args).not.toHaveProperty('trusted');
   });
+  test('routes explicit select through the existing fill tool with document identity', async () => {
+    const ref = await selectedScan();
+    send.mockClear();
+    expect(
+      await run({
+        command: 'act',
+        actions: [{ op: 'select', ref, value: 'Next version' }],
+        scan: false,
+      }),
+    ).toMatchObject({ ok: true, result: { completed: 1 } });
+    expect(send.mock.calls[0][0]).toMatchObject({
+      name: 'chrome_fill_or_select',
+      args: { ref: 'ref_1', value: 'Next version', selectOption: true },
+      context: { documentId: 'doc-7' },
+    });
+  });
+  test('keeps a failed opened dropdown uncertain and never replays it', async () => {
+    const ref = await selectedScan();
+    send.mockClear();
+    send.mockResolvedValueOnce(
+      failure('No enabled option appeared; inspect the dropdown before retrying'),
+    );
+    const result = await run({
+      command: 'act',
+      actions: [{ op: 'select', ref, value: 'Missing' }],
+      scan: false,
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      phase: 'action',
+      actionStatus: 'unknown',
+      completed: 0,
+      failedAction: 0,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  test('runs 100 stable actions and rejects 101 before dispatch', async () => {
+    const ref = await selectedScan();
+    send.mockClear();
+    const actions = Array.from({ length: 100 }, () => ({ op: 'click', ref }));
+    expect(await run({ command: 'act', actions, scan: false })).toMatchObject({
+      ok: true,
+      result: { completed: 100 },
+    });
+    expect(send).toHaveBeenCalledTimes(100);
+    send.mockClear();
+    expect(await run({ command: 'act', actions: [...actions, actions[0]] })).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT' },
+      actionStatus: 'not_started',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  test.each([false, true])(
+    'bounds select choice metadata and protects sensitive fields: %s',
+    async (protectedField) => {
+      await run({ command: 'use', tabId: 7 });
+      const fixture = scanFixture();
+      Object.assign(fixture.frames[0].elements[0].attrs, {
+        optionCount: 21,
+        options: Array.from({ length: 21 }, (_, index) => ({
+          label: 'Choice ' + index,
+          value: String(index),
+          disabled: index === 1,
+        })),
+        autofill: { protected: protectedField },
+      });
+      send.mockResolvedValueOnce(success(fixture));
+      const result = await run({ command: 'scan' });
+      const element = (result.result as any).elements[0];
+      expect(element.optionCount).toBe(21);
+      if (protectedField) expect(element).not.toHaveProperty('options');
+      else {
+        expect(element.options).toHaveLength(20);
+        expect(element.options[1]).toEqual({ label: 'Choice 1', value: '1', disabled: true });
+        expect(element.optionsTruncated).toBe(true);
+      }
+    },
+  );
 
   test('rejects foreign-session handles and validates the entire batch before dispatch', async () => {
     const ref = await selectedScan('A');

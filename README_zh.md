@@ -170,6 +170,10 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 
 `scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。原生下拉框选择后按顺序触发 `input`、`change`，完整页面树读取当前选项，精简扫描仍不回显表单值。
 
+原生下拉框在 `scan` 中直接提供 `optionCount`、最多 20 个 `options`（标签、值、禁用状态）和 `optionsTruncated`；受保护字段不提供选项列表。`select <ref> <选项标签或值>` 按精确值或规范化空白后的标签选择，拒绝重复匹配、禁用选项和多选控件。对于通过 `aria-controls` 或 `aria-owns` 明确关联 `role="listbox"` 的 ARIA 下拉框，同一条命令会展开一次并等待选项出现（最多 2 秒），不会到页面其他位置寻找同名文字。选择后仍需用 `--expect` 确认业务结果；展开后失败的动作可能已经改变页面，先观察再操作。
+
+`act` 一次最多执行 100 个 `click`、`fill`、`select`、`press`，只在末尾检查和扫描，遇到失败立即停止并返回已完成数量。适合批量填写或点击目标稳定的一组控件；页面导航、重建控件或必须读取上一步结果时，分段执行。文件上传由 CDP 选择文件并由浏览器发出事件，不再额外重发 `input`/`change`。返回的 `inputState` 和 `fileCount` 是操作后控件的当前状态：站点接收文件后清空或移除控件并不证明上传失败，须检查站点上传结果。
+
 单页应用跳转时，地址可能已经变了，目标内容却还没显示。用 `--expect '{"kind":"page","url":"/files/","selector":"#file-preview"}'` 同时检查两者：同一次检查中，URL 包含 `/files/` 且当前文档中的 `#file-preview` 可见才算通过。选择目标页独有的元素；如果只关心地址，用 `kind:"url"`。`page`、`element`、`text`、`javascript` 等待遇到可识别的导航或文档消息通道断开时，会在原超时期限内继续观察同一标签和 frame；旧文档的 ref 返回 `STALE_DOCUMENT`，不会绑定到新文档。JavaScript 条件会反复求值，必须只读；条件自身的语法或运行时异常立即返回。
 
 日常使用时，这些命令由 Agent 按 Skill 里的规则发出，包括怎么选目标、引用什么时候失效、失败后能不能重试。人一般只需要说明任务，再看结果。

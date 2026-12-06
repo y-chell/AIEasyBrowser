@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Browser control acceptance</title>
+    <style>
+      body {
+        font: 14px sans-serif;
+        margin: 12px;
+      }
+      #buttons {
+        display: grid;
+        grid-template-columns: repeat(12, 65px);
+        gap: 5px;
+      }
+      button {
+        min-height: 30px;
+      }
+      #choices {
+        position: absolute;
+        top: 240px;
+        left: 12px;
+        width: 220px;
+        background: white;
+        border: 1px solid;
+        z-index: 2;
+      }
+      [role='option'] {
+        padding: 8px;
+        cursor: pointer;
+      }
+      [hidden] {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Browser control acceptance</h1>
+    <div id="buttons"></div>
+    <p>
+      <label for="native-choice">Version</label>
+      <select id="native-choice"
+        ><option value="old">Old version</option
+        ><option value="next">Next version</option
+        ><option disabled value="blocked">Blocked version</option></select
+      >
+      <button
+        id="dropdown"
+        role="combobox"
+        aria-haspopup="listbox"
+        aria-controls="choices"
+        aria-expanded="false"
+        >Choose region</button
+      >
+      <button id="blocked" disabled>Blocked button</button>
+    </p>
+    <div id="choices" role="listbox" hidden></div>
+    <p id="selected" role="status">Not selected</p>
+    <input id="upload" type="file" />
+    <input id="reset-upload" type="file" />
+    <input id="detach-upload" type="file" />
+    <script>
+      window.counts = Array(48).fill(0);
+      window.opens = 0;
+      window.uploadEvents = [];
+      for (let index = 0; index < counts.length; index++) {
+        const button = document.createElement('button');
+        button.id = 'button-' + index;
+        button.textContent = 'Do ' + index;
+        button.onclick = () => {
+          counts[index]++;
+        };
+        document.querySelector('#buttons').append(button);
+      }
+      document.querySelector('#native-choice').addEventListener('input', (event) => {
+        window.nativeModel = event.target.value;
+      });
+      document.querySelector('#dropdown').onclick = () => {
+        window.opens++;
+        document.querySelector('#dropdown').setAttribute('aria-expanded', 'true');
+        setTimeout(() => {
+          const choices = document.querySelector('#choices');
+          choices.hidden = false;
+          choices.innerHTML =
+            '<div role="option" data-value="east">East region</div><div role="option" data-value="west">West region</div><div role="option" aria-disabled="true">Disabled region</div>';
+          choices.onclick = (event) => {
+            if (event.target.getAttribute('aria-disabled') === 'true') return;
+            document.querySelector('#selected').textContent = event.target.textContent;
+            choices.hidden = true;
+            document.querySelector('#dropdown').setAttribute('aria-expanded', 'false');
+          };
+        }, 80);
+      };
+      for (const input of document.querySelectorAll('input[type="file"]')) {
+        for (const type of ['input', 'change'])
+          input.addEventListener(type, (event) => {
+            uploadEvents.push({
+              id: input.id,
+              type: event.type,
+              trusted: event.isTrusted,
+              count: input.files.length,
+            });
+            if (type === 'change' && input.id === 'reset-upload') input.value = '';
+            if (type === 'change' && input.id === 'detach-upload') input.remove();
+          });
+      }
+    </script>
+  </body>
+</html>

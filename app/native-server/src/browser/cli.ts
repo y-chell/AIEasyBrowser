@@ -25,6 +25,7 @@ export const BROWSER_COMMAND_NAMES = new Set([
   'act',
   'click',
   'fill',
+  'select',
   'press',
   'wait',
   'eval',
@@ -281,7 +282,7 @@ export function recordRejectedUsage(program: Command, response: BrowserCommandRe
     }
     recordUsage(
       {
-        command: ['click', 'fill', 'press'].includes(name) ? 'act' : name,
+        command: ['click', 'fill', 'select', 'press'].includes(name) ? 'act' : name,
         tool: name === 'call' ? program.args[1] : undefined,
       },
       response,
@@ -447,7 +448,7 @@ export function registerBrowserCommands(program: Command): void {
   actionOptions(
     program
       .command('act <json>')
-      .description('Run ordered click/fill/press actions, check, and rescan'),
+      .description('Run up to 100 ordered click/fill/select/press actions, check, and rescan'),
   ).action((json, _options, command) => {
     const parsed = parseCliJson(json);
     return act(command, Array.isArray(parsed) ? parsed : [parsed]);
@@ -474,6 +475,11 @@ export function registerBrowserCommands(program: Command): void {
     .action((ref, value, options, command) =>
       act(command, [{ op: 'fill', ref, value: options.jsonValue ? parseCliJson(value) : value }]),
     );
+  actionOptions(
+    program
+      .command('select <ref> <value>')
+      .description('Select an exact option value or label in a native or linked ARIA dropdown'),
+  ).action((ref, value, _options, command) => act(command, [{ op: 'select', ref, value }]));
   actionOptions(
     program
       .command('press <keys>')

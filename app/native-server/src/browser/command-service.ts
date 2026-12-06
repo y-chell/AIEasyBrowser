@@ -519,6 +519,22 @@ export class BrowserCommandService {
           ...(typeof attrs.required === 'boolean' ? { required: attrs.required } : {}),
           ...(typeof attrs.readOnly === 'boolean' ? { readOnly: attrs.readOnly } : {}),
           ...(typeof attrs.hasValue === 'boolean' ? { hasValue: attrs.hasValue } : {}),
+          ...(Number.isInteger(attrs.optionCount) && attrs.optionCount >= 0
+            ? { optionCount: attrs.optionCount }
+            : {}),
+          ...(Array.isArray(attrs.options) && !attrs.autofill?.protected
+            ? {
+                options: attrs.options
+                  .slice(0, 20)
+                  .filter(isRecord)
+                  .map((option) => ({
+                    label: String(option.label ?? '').slice(0, 120),
+                    value: String(option.value ?? '').slice(0, 120),
+                    ...(option.disabled === true ? { disabled: true } : {}),
+                  })),
+                optionsTruncated: attrs.optionsTruncated === true || attrs.options.length > 20,
+              }
+            : {}),
           ...(attrs.autofill?.protected ? { protected: true } : {}),
         });
       }
@@ -704,7 +720,10 @@ export class BrowserCommandService {
               ref: target.ref,
               ...(action.op === 'click'
                 ? { double: action.double, ...(action.trusted ? { trusted: true } : {}) }
-                : { value: action.value }),
+                : {
+                    value: action.value,
+                    ...(action.op === 'select' ? { selectOption: true } : {}),
+                  }),
             },
             documentId: target.documentId,
           };

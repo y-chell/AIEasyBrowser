@@ -70,6 +70,13 @@ export const browserActionSchema = z.discriminatedUnion('op', [
     .strict(),
   z
     .object({
+      op: z.literal('select'),
+      ref: z.string().min(1),
+      value: z.string(),
+    })
+    .strict(),
+  z
+    .object({
       op: z.literal('press'),
       keys: z.string().min(1),
       frameId: frameId.optional(),
@@ -111,7 +118,7 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
     .object({
       command: z.literal('act'),
       ...common,
-      actions: z.array(browserActionSchema).min(1).max(20),
+      actions: z.array(browserActionSchema).min(1).max(100),
       expect: browserConditionSchema.optional(),
       scan: z.boolean().default(true),
       view: z.boolean().default(false),

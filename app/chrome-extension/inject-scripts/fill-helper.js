@@ -12,7 +12,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
    * @param {string} value - Value to fill into the element
    * @returns {Promise<Object>} - Result of the fill operation
    */
-  async function fillElement(selector, value, ref = null) {
+  async function fillElement(selector, value, ref = null, selectOption = false) {
     try {
       // Find the element
       let element = null;
@@ -46,6 +46,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         };
       }
 
+      element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
       // Get element information
       const rect = element.getBoundingClientRect();
       const elementInfo = {
@@ -77,7 +78,14 @@ if (window.__FILL_HELPER_INITIALIZED__) {
       const validTags = ['INPUT', 'TEXTAREA', 'SELECT'];
       const isEditor = (el) =>
         el.isContentEditable === true && !el.parentElement?.isContentEditable;
-      const isFillable = (el) => validTags.includes(el.tagName) || isEditor(el);
+      const isCustomSelect = (el) => {
+        if (!el || el.tagName === 'SELECT') return false;
+        const role = String(el.getAttribute?.('role') || '').toLowerCase();
+        const popup = String(el.getAttribute?.('aria-haspopup') || '').toLowerCase();
+        return role === 'listbox' || role === 'combobox' || popup === 'listbox';
+      };
+      const isFillable = (el) =>
+        validTags.includes(el.tagName) || isEditor(el) || (selectOption && isCustomSelect(el));
       const notFillable = () => ({
         error: `NOT_INTERACTABLE: ${element.tagName} (${ref || selector}) is not a form control or editable host`,
         elementInfo,
@@ -149,9 +157,148 @@ if (window.__FILL_HELPER_INITIALIZED__) {
 
       if (
         element.matches(':disabled') ||
-        element.readOnly ||
         element.closest('[aria-disabled="true"], [aria-readonly="true"], [inert]')
       ) {
+        return {
+          error: 'NOT_INTERACTABLE: form control is disabled, readonly, or inert',
+          elementInfo,
+        };
+      }
+
+      if (selectOption || element.tagName === 'SELECT') {
+        const normalized = (input) =>
+          String(input ?? '')
+            .trim()
+            .replace(/\s+/g, ' ');
+        const requested = normalized(value);
+
+        if (element.tagName === 'SELECT') {
+          if (element.multiple)
+            return {
+              error: 'NOT_INTERACTABLE: select requires a single-choice dropdown',
+              elementInfo,
+            };
+          const options = Array.from(element.options || []);
+          const matches = options.filter(
+            (option) =>
+              !option.disabled &&
+              !option.parentElement?.disabled &&
+              (String(option.value) === String(value) ||
+                normalized(option.label || option.text) === requested),
+          );
+          if (matches.length !== 1) {
+            return {
+              error:
+                matches.length === 0
+                  ? `NOT_INTERACTABLE: No option with value or text "${value}" is enabled in select element`
+                  : `NOT_INTERACTABLE: Multiple enabled options match "${value}" in select element`,
+              elementInfo,
+            };
+          }
+          element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+          element.focus();
+          element.value = matches[0].value;
+          element.selectedIndex = options.indexOf(matches[0]);
+          element.dispatchEvent(new Event('input', { bubbles: true }));
+          element.dispatchEvent(new Event('change', { bubbles: true }));
+          element.blur();
+          return {
+            success: true,
+            message: 'Dropdown option selected',
+            elementInfo: { ...elementInfo, value: element.value },
+          };
+        }
+
+        if (!isCustomSelect(element))
+          return { error: 'NOT_INTERACTABLE: select target is not a dropdown', elementInfo };
+        const root = element.getRootNode();
+        const ids = [element.getAttribute?.('aria-controls'), element.getAttribute?.('aria-owns')]
+          .filter(Boolean)
+          .flatMap((raw) => String(raw).split(/\s+/));
+        const selfListbox = element.getAttribute('role') === 'listbox';
+        if (!selfListbox && ids.length === 0)
+          return {
+            error:
+              'NOT_INTERACTABLE: dropdown needs aria-controls or aria-owns linking its listbox',
+            elementInfo,
+          };
+        const findListboxes = () =>
+          selfListbox
+            ? [element]
+            : [
+                ...new Set(
+                  ids
+                    .map((id) => root.getElementById(id))
+                    .filter((target) => target?.getAttribute('role') === 'listbox'),
+                ),
+              ];
+        let listboxes = findListboxes();
+        if (listboxes.length > 1)
+          return { error: 'NOT_INTERACTABLE: dropdown links multiple listboxes', elementInfo };
+        if (!selfListbox && (!listboxes[0] || !isElementVisible(listboxes[0]))) {
+          element.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'center' });
+          element.click();
+        }
+        // After opening, errors are deliberately not precondition errors: the page
+        // has already changed and the caller must observe before another mutation.
+        const deadline = Date.now() + 2000;
+        while (true) {
+          listboxes = findListboxes();
+          if (listboxes.length > 1)
+            return { error: 'Dropdown links multiple listboxes; inspect the opened dropdown' };
+          const listbox = listboxes[0];
+          if (listbox && isElementVisible(listbox)) {
+            const matches = Array.from(listbox.querySelectorAll('[role="option"]')).filter(
+              (option) => {
+                const labelIds = (option.getAttribute('aria-labelledby') || '')
+                  .split(/\s+/)
+                  .filter(Boolean);
+                const labelled = labelIds
+                  .map((id) => root.getElementById(id)?.textContent || '')
+                  .join(' ')
+                  .trim();
+                const label = normalized(
+                  labelled || option.getAttribute('aria-label') || option.textContent,
+                );
+                const optionValue =
+                  option.getAttribute('data-value') ?? option.getAttribute('value');
+                return (
+                  (label === requested ||
+                    (optionValue !== null && optionValue === String(value))) &&
+                  !option.matches(':disabled') &&
+                  !option.closest('[aria-disabled="true"], [inert]')
+                );
+              },
+            );
+            if (matches.length > 1)
+              return {
+                error: `Multiple enabled options match "${value}"; inspect the opened dropdown`,
+              };
+            if (matches.length === 1) {
+              const option = matches[0];
+              option.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+              if (!option.isConnected || !isElementVisible(option))
+                return {
+                  error:
+                    'Dropdown option is detached, hidden, or covered; inspect the opened dropdown',
+                };
+              option.click();
+              return {
+                success: true,
+                message: 'Dropdown option clicked; verify the page result',
+                elementInfo,
+              };
+            }
+          }
+          if (Date.now() >= deadline)
+            return {
+              error: `No enabled option "${value}" appeared in the linked listbox; inspect the dropdown before retrying`,
+            };
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        }
+      }
+
+      if (element.readOnly) {
         return {
           error: 'NOT_INTERACTABLE: form control is disabled, readonly, or inert',
           elementInfo,
@@ -281,39 +428,13 @@ if (window.__FILL_HELPER_INITIALIZED__) {
         };
       }
 
-      // Fill the element based on its type
-      if (element.tagName === 'SELECT') {
-        // For select elements, find the option with matching value or text
-        let optionFound = false;
-        for (const option of element.options) {
-          if (option.value === value || option.text === value) {
-            element.value = option.value;
-            optionFound = true;
-            break;
-          }
-        }
+      element.value = '';
+      element.dispatchEvent(new Event('input', { bubbles: true }));
 
-        if (!optionFound) {
-          return {
-            error: `No option with value or text "${value}" found in select element`,
-            elementInfo,
-          };
-        }
+      element.value = String(value);
 
-        // Reactive selects may bind their model to input before committing on change.
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-        element.dispatchEvent(new Event('change', { bubbles: true }));
-      } else {
-        // For input and textarea elements
-        // Clear the current value then set new value
-        element.value = '';
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-
-        element.value = String(value);
-
-        element.dispatchEvent(new Event('input', { bubbles: true }));
-        element.dispatchEvent(new Event('change', { bubbles: true }));
-      }
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
 
       // Blur the element
       element.blur();
@@ -374,7 +495,7 @@ if (window.__FILL_HELPER_INITIALIZED__) {
   // Listen for messages from the extension
   chrome.runtime.onMessage.addListener((request, _sender, sendResponse) => {
     if (request.action === 'fillElement') {
-      fillElement(request.selector, request.value, request.ref)
+      fillElement(request.selector, request.value, request.ref, request.selectOption === true)
         .then(sendResponse)
         .catch((error) => {
           sendResponse({

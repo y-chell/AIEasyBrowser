@@ -244,6 +244,7 @@ interface FillToolParams {
   ref?: string; // Element ref from accessibility tree
   // Accept string | number | boolean for broader form input coverage
   value: string | number | boolean;
+  selectOption?: boolean;
   frameId?: number;
   tabId?: number; // target existing tab id
   windowId?: number; // when no tabId, pick active tab from this window
@@ -342,6 +343,7 @@ class FillTool extends BaseBrowserToolExecutor {
           selector: finalSelector,
           ref: finalRef,
           value,
+          ...(args.selectOption ? { selectOption: true } : {}),
         },
         targetFrameId,
         documentId,

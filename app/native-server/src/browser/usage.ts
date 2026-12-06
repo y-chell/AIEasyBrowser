@@ -20,6 +20,7 @@ const operations = new Set([
   'act',
   'click',
   'fill',
+  'select',
   'press',
   'wait',
   'eval',

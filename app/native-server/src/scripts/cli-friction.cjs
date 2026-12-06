@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   runCli,
+  startCli,
   assertOk,
   assertFailure,
   findRef,
@@ -46,6 +47,7 @@ function checkScreenshot(view, evaluate, expected) {
 async function runFriction() {
   const name = 'friction_' + randomUUID().slice(0, 8);
   const tabs = [];
+  const workers = [name + '_worker_a', name + '_worker_b'];
   let fixture;
   const ok = (args) => assertOk(runCli(name, args), args[0]);
   const evaluate = (code) => jsValue(ok(['eval', code]));
@@ -152,6 +154,123 @@ async function runFriction() {
       ok(['wait', '{"kind":"text","text":"Not selected"}', '--timeout', '5000', '--no-scan']);
       assert.equal(evaluate('return location.search'), '?arrived=2');
 
+      tabs.push(ok(['open', fixture.origin + '/controls', '--background']).result.tabId);
+      ok(['wait', '{"kind":"element","selector":"#button-47"}', '--timeout', '5000', '--no-scan']);
+      const controls = () => ok(['scan', '--limit', '100', '--text', '0', '--frame', '0']).result;
+      const versionScan = controls();
+      const version = versionScan.elements.find((element) => element.id === 'native-choice');
+      assert.deepEqual(version.options, [
+        { label: 'Old version', value: 'old' },
+        { label: 'Next version', value: 'next' },
+        { label: 'Blocked version', value: 'blocked', disabled: true },
+      ]);
+      ok(['select', version.ref, 'Next version', '--no-scan']);
+      assert.equal(evaluate('return window.nativeModel'), 'next');
+      const dropdown = findRef(controls().elements, 'dropdown');
+      const selectStarted = Date.now();
+      ok([
+        'select',
+        dropdown,
+        'West region',
+        '--expect',
+        '{"kind":"text","text":"West region"}',
+        '--no-scan',
+      ]);
+      const dropdownMs = Date.now() - selectStarted;
+      assert.deepEqual(
+        evaluate('return {opens,selected:document.querySelector("#selected").textContent}'),
+        { opens: 1, selected: 'West region' },
+      );
+      const batchScan = controls();
+      const actions = Array.from({ length: 48 }, (_, index) => ({
+        op: 'click',
+        ref: findRef(batchScan.elements, 'button-' + index),
+      }));
+      const batchStarted = Date.now();
+      const batch = ok(['act', JSON.stringify(actions), '--no-scan']);
+      const batch48Ms = Date.now() - batchStarted;
+      assert.equal(batch.result.completed, 48);
+      assert.deepEqual(evaluate('return counts'), Array(48).fill(1));
+
+      const partialScan = controls();
+      const stopped = assertFailure(
+        runCli(name, [
+          'act',
+          JSON.stringify([
+            { op: 'click', ref: findRef(partialScan.elements, 'button-0') },
+            { op: 'click', ref: findRef(partialScan.elements, 'blocked') },
+            { op: 'click', ref: findRef(partialScan.elements, 'button-1') },
+          ]),
+          '--no-scan',
+        ]),
+        'disabled middle action',
+      );
+      assert.equal(stopped.completed, 1);
+      assert.equal(stopped.failedAction, 1);
+      assert.equal(stopped.actionStatus, 'partial');
+      assert.deepEqual(evaluate('return counts.slice(0,2)'), [2, 1]);
+
+      const jobs = workers.map((worker, index) => {
+        const invoke = (args) => assertOk(runCli(worker, args), worker + ' ' + args[0]);
+        tabs.push(
+          invoke(['open', fixture.origin + '/controls?worker=' + index, '--background']).result
+            .tabId,
+        );
+        invoke([
+          'wait',
+          '{"kind":"element","selector":"#button-47"}',
+          '--timeout',
+          '5000',
+          '--no-scan',
+        ]);
+        const elements = invoke(['scan', '--limit', '100', '--text', '0', '--frame', '0']).result
+          .elements;
+        return {
+          worker,
+          actions: Array.from({ length: 48 }, (_, index) => ({
+            op: 'click',
+            ref: findRef(elements, 'button-' + index),
+          })),
+        };
+      });
+      const pending = jobs.map(({ worker, actions }) =>
+        startCli(worker, ['act', JSON.stringify(actions), '--no-scan']),
+      );
+      const concurrent = await Promise.all(pending.map((job) => job.completion));
+      concurrent.forEach((run, index) => {
+        assert.equal(assertOk(run, workers[index]).result.completed, 48);
+        const counts = jsValue(
+          assertOk(runCli(workers[index], ['eval', 'return counts']), 'worker business result'),
+        );
+        assert.deepEqual(counts, Array(48).fill(1));
+      });
+
+      for (const [selector, state] of [
+        ['#upload', 'selected'],
+        ['#reset-upload', 'empty'],
+        ['#detach-upload', 'detached'],
+      ]) {
+        const upload = ok([
+          'call',
+          'chrome_upload_file',
+          JSON.stringify({ selector, filePath: __filename }),
+        ]);
+        assert.equal(upload.result.inputState, state);
+        assert.deepEqual(upload.result.warnings, []);
+        const events = evaluate(
+          'return uploadEvents.filter(event => event.id === ' +
+            JSON.stringify(selector.slice(1)) +
+            ')',
+        );
+        assert.deepEqual(
+          events.map((event) => [event.type, event.trusted, event.count]),
+          [
+            ['input', true, 1],
+            ['change', true, 1],
+          ],
+        );
+      }
+
       tabs.push(ok(['open', new URL('/screenshot', url).href, '--background']).result.tabId);
       ok([
         'wait',
@@ -193,10 +312,16 @@ async function runFriction() {
         errorCodes: true,
         navigationWaits: 2,
         screenshotPixelChecks: 3,
+        dropdownMs,
+        batch48Ms,
+        batchOnceOnly: 48,
+        batchStopsOnFailure: true,
+        browserUploadEventPairs: 3,
+        independentConcurrentTabs: 2,
       };
     },
     async () => {
-      const errors = cleanupTargets(runCli, [name], [], tabs);
+      const errors = cleanupTargets(runCli, [name, ...workers], [], tabs);
       if (fixture) await fixture.close();
       if (errors.length) throw new Error(errors.join('\n'));
     },
