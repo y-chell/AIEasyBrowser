@@ -335,7 +335,11 @@ if (window.__CLICK_HELPER_INITIALIZED__) {
     if (!element) return false;
 
     const style = window.getComputedStyle(element);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    if (
+      style.display === 'none' ||
+      style.visibility === 'hidden' ||
+      (style.opacity === '0' && !window.__aebDom.transparentControl(element))
+    ) {
       return false;
     }
 

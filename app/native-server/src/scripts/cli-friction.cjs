@@ -212,9 +212,9 @@ async function runFriction() {
       const nativeScan = controls();
       const version = nativeScan.elements.find((element) => element.id === 'native-choice');
       assert.deepEqual(version.options, [
-        { label: 'Old version', value: 'old' },
-        { label: 'Next version', value: 'next' },
-        { label: 'Blocked version', value: 'blocked', disabled: true },
+        { label: 'Old version', value: 'old', selected: false },
+        { label: 'Next version', value: 'next', selected: true },
+        { label: 'Blocked version', value: 'blocked', disabled: true, selected: false },
       ]);
       ok(['select', version.ref, 'Next version', '--no-scan']);
       assert.equal(evaluate('return window.nativeModel'), 'next');

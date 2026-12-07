@@ -45,6 +45,7 @@ interface WorkflowState {
   actionStatus: ActionStatus;
   completed: number;
   failedAction?: number;
+  expectation?: unknown;
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -550,8 +551,26 @@ export class BrowserCommandService {
                     label: String(option.label ?? '').slice(0, 120),
                     value: String(option.value ?? '').slice(0, 120),
                     ...(option.disabled === true ? { disabled: true } : {}),
+                    ...(typeof option.selected === 'boolean' ? { selected: option.selected } : {}),
                   })),
                 optionsTruncated: attrs.optionsTruncated === true || attrs.options.length > 20,
+              }
+            : {}),
+          ...(!attrs.autofill?.protected &&
+          Number.isInteger(attrs.selectedIndex) &&
+          attrs.selectedIndex >= -1
+            ? { selectedIndex: attrs.selectedIndex }
+            : {}),
+          ...(!attrs.autofill?.protected &&
+          (attrs.selectedOption === null || isRecord(attrs.selectedOption))
+            ? {
+                selectedOption:
+                  attrs.selectedOption === null
+                    ? null
+                    : {
+                        label: String(attrs.selectedOption.label ?? '').slice(0, 120),
+                        value: String(attrs.selectedOption.value ?? '').slice(0, 120),
+                      },
               }
             : {}),
           ...(attrs.autofill?.protected ? { protected: true } : {}),
@@ -744,6 +763,7 @@ export class BrowserCommandService {
             { tabId: opened.tabId, frameId: 0, condition: command.expect, timeoutMs: waitBudget() },
             signal,
           );
+          state.expectation = expectation;
           state.phase = 'scan';
           const page = command.scan
             ? await this.scan(session, signal, {
@@ -753,11 +773,21 @@ export class BrowserCommandService {
                 selector: command.selector,
               })
             : undefined;
+          // tabs.create/update snapshots may still describe the previous document.
+          // Only a completed scan supplies current page metadata; commit stays historical.
+          const {
+            url: _url,
+            title: _title,
+            pendingUrl: _pendingUrl,
+            tabStatus: _tabStatus,
+            ...navigation
+          } = opened;
           return {
-            ...opened,
+            ...navigation,
+            message: 'Expected page condition satisfied',
             actionStatus: state.actionStatus,
             expectation,
-            ...(page ? { page } : {}),
+            ...(page ? { url: page.url, title: page.title, page } : {}),
           };
         } catch (error) {
           if (error instanceof BrowserCommandError)
@@ -879,6 +909,7 @@ export class BrowserCommandService {
             { tabId, condition: command.expect, timeoutMs: waitBudget() },
             signal,
           );
+          state.expectation = expectation;
         }
         state.phase = 'scan';
         const page = command.scan ? await this.scan(session, signal) : undefined;
@@ -1013,6 +1044,7 @@ export class BrowserCommandService {
             { tabId: args.tabId, condition: command.expect, timeoutMs: waitBudget() },
             signal,
           );
+          state.expectation = expectation;
         }
         let view: unknown;
         if (command.view) {

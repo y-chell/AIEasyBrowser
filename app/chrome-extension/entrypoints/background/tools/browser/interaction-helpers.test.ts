@@ -135,6 +135,53 @@ function helper(kind: 'click' | 'fill' | 'keyboard') {
 }
 
 describe('injected interaction preconditions', () => {
+  test.each(['click', 'fill'] as const)(
+    'operates a hit-tested transparent checkbox with %s',
+    async (kind) => {
+      const f = helper(kind);
+      f.target.type = 'checkbox';
+      f.styles.set(f.target, { opacity: '0' });
+      const result = await f.request({ ref: 'ref_1', value: true });
+      expect(result.success).toBe(true);
+      expect(f.target.events).toContain(kind === 'click' ? 'click' : 'change');
+      if (kind === 'fill') expect((f.target as any).checked).toBe(true);
+    },
+  );
+  test.each(['click', 'fill'] as const)(
+    'rejects hidden or blocked transparent controls before %s',
+    async (kind) => {
+      for (const state of [
+        'ancestor',
+        'covered',
+        'text',
+        'pointer',
+        'disabled',
+        'mirror',
+        'inert',
+      ]) {
+        const f = helper(kind);
+        f.target.type = state === 'text' ? 'text' : 'checkbox';
+        f.styles.set(f.target, {
+          opacity: '0',
+          ...(state === 'pointer' ? { pointerEvents: 'none' } : {}),
+        });
+        if (state === 'ancestor') {
+          const parent = new f.Element();
+          parent.tagName = 'DIV';
+          f.target.parentElement = parent;
+          f.styles.set(parent, { opacity: '0' });
+        }
+        if (state === 'covered') f.document.elementFromPoint.mockReturnValue(new f.Element());
+        if (state === 'disabled') f.target.disabled = true;
+        if (state === 'mirror') f.target.attrs['aria-hidden'] = 'true';
+        if (state === 'inert') f.target.inert = true;
+        expect((await f.request({ ref: 'ref_1', value: true })).error, state).toContain(
+          'NOT_INTERACTABLE',
+        );
+        expect(f.target.events, state).toEqual([]);
+      }
+    },
+  );
   test('sends synthetic keys to the active control inside a closed root', async () => {
     const f = helper('keyboard');
     const host = new f.Element();

@@ -28,6 +28,8 @@ if (!window.__aebDom) {
       if (node === el) return true;
     return false;
   };
+  const checkable = (el) =>
+    el.tagName === 'INPUT' && ['checkbox', 'radio'].includes(el.type || el.getAttribute('type'));
   const blocked = (el, readonly = false) => {
     for (let node = el; node instanceof Element; node = parent(node)) {
       const style = window.getComputedStyle(node);
@@ -37,11 +39,28 @@ if (!window.__aebDom) {
         (readonly && node.closest('[aria-readonly="true"]')) ||
         style.display === 'none' ||
         style.visibility === 'hidden' ||
-        style.opacity === '0'
+        (style.opacity === '0' && !(node === el && checkable(el)))
       )
         return true;
     }
     return false;
+  };
+  // Styled checkboxes/radios can use an invisible native input over the painted control.
+  // Only admit the actual hit target; an invisible panel or mirror input stays excluded.
+  const transparentControl = (el) => {
+    if (!checkable(el) || window.getComputedStyle(el).opacity !== '0' || blocked(el)) return false;
+    for (let node = el; node instanceof Element; node = parent(node)) {
+      if (node.getAttribute('aria-hidden') === 'true' || node.getAttribute('hidden') !== null)
+        return false;
+    }
+    const style = window.getComputedStyle(el);
+    if (style.pointerEvents === 'none') return false;
+    const rect = el.getBoundingClientRect();
+    const left = Math.max(0, rect.left),
+      right = Math.min(window.innerWidth, rect.right);
+    const top = Math.max(0, rect.top),
+      bottom = Math.min(window.innerHeight, rect.bottom);
+    return right > left && bottom > top && hit((left + right) / 2, (top + bottom) / 2) === el;
   };
   const queryAll = (selector) => {
     const matches = [];
@@ -61,5 +80,14 @@ if (!window.__aebDom) {
     while (el && shadow(el)?.activeElement) el = shadow(el).activeElement;
     return el;
   };
-  window.__aebDom = { shadow, parent, hit, contains, blocked, queryAll, active };
+  window.__aebDom = {
+    shadow,
+    parent,
+    hit,
+    contains,
+    blocked,
+    transparentControl,
+    queryAll,
+    active,
+  };
 }

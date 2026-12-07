@@ -65,6 +65,30 @@
     <input id="upload" type="file" />
     <input id="reset-upload" type="file" />
     <input id="detach-upload" type="file" />
+    <div id="transparent-controls" style="display: flex; gap: 20px; padding: 12px 0">
+      <label style="position: relative; padding-left: 36px; line-height: 32px">
+        <input
+          id="transparent-checkbox"
+          type="checkbox"
+          style="position: absolute; left: 0; top: 0; width: 28px; height: 28px; opacity: 0"
+        />
+        Styled checkbox
+      </label>
+      <label style="position: relative; padding-left: 36px; line-height: 32px">
+        <input
+          id="transparent-radio"
+          type="radio"
+          name="styled"
+          style="position: absolute; left: 0; top: 0; width: 28px; height: 28px; opacity: 0"
+        />
+        Styled radio
+      </label>
+      <div style="opacity: 0"><input id="transparent-ancestor" type="checkbox" /></div>
+      <input id="transparent-mirror" type="checkbox" aria-hidden="true" style="opacity: 0" />
+    </div>
+    <div id="removable-control">
+      <button id="remove-scope" onclick="this.parentElement.remove()">Remove test container</button>
+    </div>
     <div style="margin-top: 1600px">
       <label for="below-fold">Below fold</label>
       <select id="below-fold"

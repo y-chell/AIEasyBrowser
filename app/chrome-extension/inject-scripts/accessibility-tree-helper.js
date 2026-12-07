@@ -148,7 +148,8 @@
    */
   function isVisible(el) {
     const cs = window.getComputedStyle(/** @type {HTMLElement} */ (el));
-    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    if (cs.opacity === '0') return window.__aebDom.transparentControl(el);
     const he = /** @type {HTMLElement} */ (el);
     return he.offsetWidth > 0 && he.offsetHeight > 0;
   }
@@ -804,11 +805,20 @@
             .map((option) => ({
               label: compactText(option.label || option.text || '', 120),
               value: String(option.value || '').slice(0, 120),
+              selected: option.selected === true,
               ...(option.disabled || option.closest('optgroup[disabled]')
                 ? { disabled: true }
                 : {}),
             }));
           attrs.optionsTruncated = attrs.optionCount > 20;
+          attrs.selectedIndex = select.selectedIndex;
+          const selected = select.options?.[select.selectedIndex];
+          attrs.selectedOption = selected
+            ? {
+                label: compactText(selected.label || selected.text || '', 120),
+                value: String(selected.value || '').slice(0, 120),
+              }
+            : null;
         }
       }
     }
@@ -1035,7 +1045,7 @@
         // aria-hidden also excludes offscreen mirror inputs used by UI libraries.
         if (
           style.display === 'none' ||
-          style.opacity === '0' ||
+          (style.opacity === '0' && !(current === el && window.__aebDom.transparentControl(el))) ||
           current.getAttribute('aria-hidden') === 'true' ||
           current.hasAttribute('inert') ||
           (current.tagName.toLowerCase() === 'dialog' && !current.hasAttribute('open'))

@@ -413,6 +413,77 @@ describe('compact scan discovery before truncation', () => {
     const attrs = p.scan().elements[0].attrs;
     expect(attrs.autofill.protected).toBe(true);
     expect(attrs).not.toHaveProperty('options');
+    expect(attrs).not.toHaveProperty('selectedIndex');
+    expect(attrs).not.toHaveProperty('selectedOption');
+  });
+  test.each([0, 1, 20, -1])(
+    'exposes live selection %s beyond the option budget or with no selection',
+    (selectedIndex) => {
+      const p = fixture();
+      const select = p.element('select', 'choices');
+      const options = Array.from({ length: 21 }, (_, index) => {
+        const option = p.element('option', 'choice-' + index);
+        Object.assign(option, {
+          label: 'Choice ' + index,
+          value: String(index),
+          selected: index === selectedIndex,
+        });
+        if (index === 0) option.attrs.selected = '';
+        return option;
+      });
+      Object.assign(select, { options, selectedIndex });
+      p.document.body.append(select);
+      const attrs = p.scan().elements[0].attrs;
+      expect(attrs.selectedIndex).toBe(selectedIndex);
+      expect(attrs.selectedOption).toEqual(
+        selectedIndex === -1
+          ? null
+          : { label: 'Choice ' + selectedIndex, value: String(selectedIndex) },
+      );
+      expect(attrs.options).toHaveLength(20);
+      expect(attrs.optionsTruncated).toBe(true);
+      for (let i = 0; i < 20; i++) expect(attrs.options[i].selected).toBe(i === selectedIndex);
+    },
+  );
+  test.each(['checkbox', 'radio'])('discovers a transparent hit-tested native %s', (type) => {
+    const p = fixture();
+    const input = p.element('input', 'styled');
+    input.attrs.type = type;
+    input.style.opacity = '0';
+    p.document.body.append(input);
+    p.document.elementFromPoint = () => input;
+    expect(ids(p.scan())).toEqual(['styled']);
+    expect(p.scan().elements[0]).toMatchObject({ visible: true, attrs: { checked: false } });
+  });
+  test.each([
+    'ancestor',
+    'covered',
+    'mirror',
+    'offscreen',
+    'empty',
+    'text',
+    'pointer',
+    'disabled',
+    'inert',
+    'hidden',
+  ])('does not revive a transparent %s control', (state) => {
+    const p = fixture();
+    const parent = p.element('div', 'parent');
+    const input = p.element('input', 'styled');
+    input.attrs.type = state === 'text' ? 'text' : 'checkbox';
+    input.style.opacity = '0';
+    parent.append(input);
+    p.document.body.append(parent);
+    p.document.elementFromPoint = () => (state === 'covered' ? parent : input);
+    if (state === 'ancestor') parent.style.opacity = '0';
+    if (state === 'mirror') input.attrs['aria-hidden'] = 'true';
+    if (state === 'offscreen') input.rect.top = 1000;
+    if (state === 'empty') input.rect.width = 0;
+    if (state === 'pointer') Object.assign(input.style, { pointerEvents: 'none' });
+    if (state === 'disabled') input.attrs.disabled = '';
+    if (state === 'inert') parent.attrs.inert = '';
+    if (state === 'hidden') input.attrs.hidden = '';
+    expect(ids(p.scan())).not.toContain('styled');
   });
   test.each([
     [0, 0, false],

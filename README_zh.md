@@ -174,13 +174,15 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 aieasybrowser --session research open 'https://github.com/y-chell/AIEasyBrowser' --background --expect '{"kind":"page","url":"/y-chell/AIEasyBrowser","selector":"article"}' --selector 'article'
 ```
 
-`open --expect` 先观察顶层导航提交，再检查条件，最后在 `result.page` 返回带 ref 的扫描。`--selector` 限定顶层扫描区域，`--no-scan` 只等待；两者不能同时使用。普通 `open` 仍只请求导航。复用已打开的 URL 时不重新导航，但仍检查条件。`navigationStatus:"committed"` 和 `commit` 表示已观察到浏览器提交，不代表站点数据加载完成，后者由显式条件确认；同 URL 重载也不会把旧文档提前当成成功。整个流程共享 `--timeout`。导航请求发出后，等待或扫描失败仍保留 `actionStatus:"completed"`、选中的标签及 `error.details.navigation`；观察该标签，不要因检查失败重新打开页面。
+`open --expect` 先观察顶层导航提交，再检查条件，最后在 `result.page` 返回带 ref 的扫描；顶层 `url`、`title` 与此次扫描一致，成功消息确认指定条件已通过，不再返回导航初期的 `pendingUrl`、`tabStatus`。`--selector` 限定顶层扫描区域，`--no-scan` 只等待且不提供当前 `url`、`title`；两者不能同时使用。普通 `open` 仍只请求导航。复用已打开的 URL 时不重新导航，但仍检查条件。`navigationStatus:"committed"` 和 `commit` 表示已观察到浏览器提交，`commit.url` 是提交时的地址，不代表等待后的当前地址或站点数据加载完成；后者由显式条件确认，同 URL 重载也不会把旧文档提前当成成功。整个流程共享 `--timeout`。导航请求发出后，等待或扫描失败仍保留 `actionStatus:"completed"`、选中的标签及 `error.details.navigation`。`open`、`act`、`call` 的验证通过后，若扫描或截图失败，失败响应顶层仍保留 `expectation`；观察该标签，不要因后续失败重新执行动作。
 
 已知目标区域时，用 `scan --selector 'main'` 限定扫描范围。选择器必须在指定 frame 的文档中唯一匹配（默认顶层，子 frame 用 `--frame <id>`）；只遍历该容器及后代，包括开放和闭合的 Shadow DOM，不进入 iframe 的子文档。返回的 `scope` 标明范围，`truncated:false` 只表示这个范围内没有被预算截断。选择器无效、不存在或匹配多个容器分别返回 `SCAN_SCOPE_INVALID`、`SCAN_SCOPE_NOT_FOUND`、`SCAN_SCOPE_AMBIGUOUS`。动作和等待后的自动扫描沿用该范围；直接执行不带选择器的 `scan`、`use` 或 `open` 清除范围。优先使用稳定容器，避免依赖选中状态的 class。容器外的 portal 菜单不在局部扫描内，需要整页扫描。若动作已经完成但容器随后消失或不再匹配，扫描失败仍保留 `actionStatus:"completed"`，不要重放动作。
 
 页面创建的闭合 Shadow DOM 已接入扫描、CSS 查询、等待、ref 点击和填写，通过 Chrome 扩展 DOM API 访问，页面的 shadow 模式保持不变；不遍历浏览器原生控件的内部实现。`click <ref> --trusted` 支持多层同站或跨站 iframe，也支持位于闭合根内的 iframe 宿主。它先附加 debugger 再测量，滚动祖先容器，换算边框和二维 CSS 变换，并检查祖先遮挡；文档变化或宿主被替换时，在发送输入前拒绝执行。点击无需手动持有 CDP 会话。向 iframe 发送可信按键时，先可信点击其中的控件；若点击用了 `--no-scan`，重新扫描该 frame，再执行 `press <keys> --frame <id> --trusted`。frame 未取得键盘焦点会直接报错。跨站 frame 的 CDP `eval --frame` 仍需要当前任务持有会话；会话会逐层附加嵌套 iframe，设置失败记录在 `childStartErrors`。
 
-`scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。原生下拉框选择后按顺序触发 `input`、`change`，完整页面树读取当前选项，精简扫描仍不回显表单值。
+`scan` 可将非标准控件标为 `kind:"clickable"`。列表里有多个同名按钮时，如果 `context` 返回了条目标题，就用它区分。自身透明但在视口内确实命中原生 checkbox/radio 的控件也支持扫描、ref 点击和填写；透明祖先、遮挡、禁用和隐藏镜像输入仍被排除。编辑富文本时，`fill` 可以直接替换 `contenteditable` 中的多行正文，不必先点击或清空；用字数、保存提示或重新打开后的内容确认修改已生效。原生下拉框选择后按顺序触发 `input`、`change`。精简扫描不回显文本输入框和编辑器的正文。
+
+原生下拉框的选项带 `selected` 状态，并提供 `selectedIndex` 和 `selectedOption`（第一个选中项的标签和值），即使选中项超出前 20 个选项也可观察；未选中时分别为 `-1` 和 `null`。变化摘要据此识别两个非空选项之间的切换；受保护字段不提供选中项信息。
 
 原生下拉框在 `scan` 中直接提供 `optionCount`、最多 20 个 `options`（标签、值、禁用状态）和 `optionsTruncated`；受保护字段不提供选项列表。`select <ref> <选项标签或值>` 按精确值或规范化空白后的标签选择，拒绝重复匹配、禁用选项和多选控件。ARIA 下拉框在同一条命令中展开一次并等待选项出现（最多 2 秒）：有 `aria-controls` 或 `aria-owns` 时使用关联的 `role="listbox"`；没有关联 ID 的 combobox／haspopup 按钮必须从关闭状态开始，且只接受这次展开后新显示的唯一列表。已打开的无关联菜单用扫描后的选项 ref 点击；已有列表或多个新列表不会被猜选。带动画的菜单先用 `use --focus` 保持页面可见，后台标签可能停在透明过渡状态。扫描会将可见列表／菜单选项排在普通控件前；同名筛选按钮可通过附近单一字段标签生成的 `context` 区分。选择后仍需用 `--expect` 确认业务结果；展开后失败的动作可能已经改变页面，先观察再操作。
 

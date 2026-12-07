@@ -194,6 +194,7 @@ export interface BrowserCommandResponse {
   actionStatus?: ActionStatus;
   completed?: number;
   failedAction?: number;
+  expectation?: unknown;
 }
 
 export class BrowserCommandError extends Error {

@@ -149,6 +149,51 @@ async function selectedScan(session = 'task') {
 }
 
 describe('bounded scan feedback', () => {
+  test.each([1, -1])(
+    'reports a changed selected index %s even when hasValue is unchanged',
+    async (selectedIndex) => {
+      await run({ command: 'use', tabId: 7 });
+      const fixture = scanFixture();
+      const element = fixture.frames[0].elements[0];
+      element.kind = 'select';
+      element.attrs.hasValue = true;
+      Object.assign(element.attrs, {
+        selectedIndex: 0,
+        selectedOption: { label: 'First', value: 'first' },
+        options: [
+          { label: 'First', value: 'first', selected: true },
+          { label: 'Second', value: 'second', selected: false },
+        ],
+      });
+      send.mockResolvedValueOnce(success(fixture));
+      const before = (await run({ command: 'scan' })).result as any;
+      Object.assign(element.attrs, {
+        selectedIndex,
+        selectedOption: selectedIndex === -1 ? null : { label: 'Second', value: 'second' },
+        options: [
+          { label: 'First', value: 'first', selected: false },
+          { label: 'Second', value: 'second', selected: selectedIndex === 1 },
+        ],
+      });
+      send.mockImplementation(async (p) =>
+        p.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(p),
+      );
+      const response = await run({
+        command: 'act',
+        actions: [{ op: 'select', ref: before.elements[0].ref, value: 'second' }],
+      });
+      expect(response.ok).toBe(true);
+      const result = response.result as any;
+      expect(result.changes.elements.updated.count).toBe(1);
+      expect(result.changes.elements.updated.samples[0].fields.selectedIndex).toEqual({
+        before: 0,
+        after: selectedIndex,
+      });
+      expect(result.changes.elements.updated.samples[0].fields).not.toHaveProperty('hasValue');
+      expect(result.page.elements[0].options[1].selected).toBe(selectedIndex === 1);
+      if (selectedIndex === -1) expect(result.page.elements[0].selectedOption).toBeNull();
+    },
+  );
   test('compares stable raw refs, reports state and text changes without another browser call', async () => {
     const ref = await selectedScan();
     const fixture = scanFixture();
@@ -542,6 +587,113 @@ describe('combined input, expectation and optional view', () => {
 });
 
 describe('named CLI browser workflows', () => {
+  test.each([true, false])(
+    'open discards pre-navigation metadata after readiness (scan=%s)',
+    async (scan) => {
+      send.mockImplementation(async (payload) =>
+        payload.name === 'chrome_navigate'
+          ? success({
+              success: true,
+              tabId: 20,
+              navigationStatus: 'committed',
+              url: 'https://fixture.test/old',
+              title: 'Old',
+              pendingUrl: 'https://fixture.test/new',
+              tabStatus: 'loading',
+              message: 'Navigation committed; site readiness has not been verified',
+              commit: { url: 'https://fixture.test/new', documentId: 'new' },
+            })
+          : defaultReply(payload),
+      );
+      const response = await run({
+        command: 'open',
+        url: 'https://fixture.test/new',
+        expect: { kind: 'element', selector: '#ready' },
+        scan,
+      });
+      expect(response.ok).toBe(true);
+      const result = response.result as any;
+      expect(result.message).toBe('Expected page condition satisfied');
+      expect(result.commit.url).toBe('https://fixture.test/new');
+      expect(result).not.toHaveProperty('pendingUrl');
+      expect(result).not.toHaveProperty('tabStatus');
+      if (scan) {
+        expect(result.url).toBe(result.page.url);
+        expect(result.title).toBe(result.page.title);
+      } else {
+        expect(result).not.toHaveProperty('url');
+        expect(result).not.toHaveProperty('title');
+      }
+    },
+  );
+  test('plain open preserves request-only metadata without claiming readiness', async () => {
+    const navigation = {
+      success: true,
+      tabId: 20,
+      navigationStatus: 'requested',
+      url: 'https://fixture.test/old',
+      pendingUrl: 'https://fixture.test/new',
+      tabStatus: 'loading',
+    };
+    send.mockResolvedValueOnce(success(navigation));
+    expect(await run({ command: 'open', url: 'https://fixture.test/new' })).toMatchObject({
+      ok: true,
+      result: navigation,
+    });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+  test.each(['act-scan', 'act-view', 'call-view', 'open-scan'])(
+    'retains a passed expectation after a later failure: %s',
+    async (workflow) => {
+      const ref = await selectedScan();
+      const failedTool = workflow.endsWith('view') ? 'chrome_screenshot' : 'chrome_scan_compact';
+      send.mockClear();
+      send.mockImplementation(async (payload) =>
+        payload.name === failedTool ? failure('fixture downstream failure') : defaultReply(payload),
+      );
+      const expectCondition = { kind: 'text', text: 'Ready' };
+      const command = workflow.startsWith('act')
+        ? {
+            command: 'act',
+            actions: [{ op: 'click', ref }],
+            scan: workflow.endsWith('scan'),
+            view: workflow.endsWith('view'),
+          }
+        : workflow.startsWith('call')
+          ? {
+              command: 'call',
+              tool: 'chrome_computer',
+              args: { action: 'left_click', coordinates: { x: 10, y: 10 } },
+              view: true,
+            }
+          : { command: 'open', url: 'https://fixture.test/new' };
+      expect(await run({ ...command, expect: expectCondition })).toMatchObject({
+        ok: false,
+        actionStatus: 'completed',
+        completed: 1,
+        phase: workflow.endsWith('view') ? 'view' : 'scan',
+        expectation: { success: true, passed: true },
+      });
+      expect(
+        send.mock.calls.filter(([p]) => ['chrome_assert', 'chrome_wait_for'].includes(p.name)),
+      ).toHaveLength(1);
+    },
+  );
+  test('does not attach a passed expectation when verification itself fails', async () => {
+    const ref = await selectedScan();
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_assert'
+        ? failure('fixture assertion failed')
+        : defaultReply(payload),
+    );
+    const response = await run({
+      command: 'act',
+      actions: [{ op: 'click', ref }],
+      expect: { kind: 'text', text: 'Missing' },
+    });
+    expect(response).toMatchObject({ ok: false, phase: 'expect', actionStatus: 'completed' });
+    expect(response).not.toHaveProperty('expectation');
+  });
   test.each([false, true])(
     'preserves frame input dispatch evidence without visibility data: %s',
     async (inputDispatched) => {
@@ -1431,16 +1583,23 @@ describe('named CLI browser workflows', () => {
           disabled: index === 1,
         })),
         autofill: { protected: protectedField },
+        selectedIndex: 20,
+        selectedOption: { label: 'Choice 20', value: '20' },
       });
       send.mockResolvedValueOnce(success(fixture));
       const result = await run({ command: 'scan' });
       const element = (result.result as any).elements[0];
       expect(element.optionCount).toBe(21);
-      if (protectedField) expect(element).not.toHaveProperty('options');
-      else {
+      if (protectedField) {
+        expect(element).not.toHaveProperty('options');
+        expect(element).not.toHaveProperty('selectedIndex');
+        expect(element).not.toHaveProperty('selectedOption');
+      } else {
         expect(element.options).toHaveLength(20);
         expect(element.options[1]).toEqual({ label: 'Choice 1', value: '1', disabled: true });
         expect(element.optionsTruncated).toBe(true);
+        expect(element.selectedIndex).toBe(20);
+        expect(element.selectedOption).toEqual({ label: 'Choice 20', value: '20' });
       }
     },
   );

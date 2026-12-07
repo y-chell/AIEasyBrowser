@@ -75,6 +75,92 @@ async function runScanFeedback() {
       assert.equal(quiet.changes.elements.disappeared.count, 0);
       assert.equal(quiet.changes.text.appeared.count, 0);
 
+      let selection = scan(['--selector', '#native-choice']);
+      for (const [value, index] of [
+        ['next', 1],
+        ['old', 0],
+      ]) {
+        const selected = ok([
+          'select',
+          selection.elements[0].ref,
+          value,
+          '--expect',
+          JSON.stringify({
+            kind: 'javascript',
+            predicate: `document.querySelector('#native-choice').value === '${value}'`,
+          }),
+        ]).result;
+        assert.equal(selected.page.elements[0].selectedIndex, index);
+        assert.equal(selected.page.elements[0].selectedOption.value, value);
+        assert.equal(selected.page.elements[0].options[index].selected, true);
+        assert.equal(
+          selected.changes.elements.updated.samples[0].fields.selectedIndex.after,
+          index,
+        );
+        selection = selected.page;
+      }
+
+      let controls = scan(['--selector', '#transparent-controls']);
+      assert(
+        !controls.elements.some((el) =>
+          ['transparent-ancestor', 'transparent-mirror'].includes(el.id),
+        ),
+      );
+      for (const id of ['transparent-checkbox', 'transparent-radio']) {
+        const control = controls.elements.find((el) => el.id === id);
+        assert(control, id + ' was omitted');
+        assert.equal(control.checked, false);
+        const clicked = ok([
+          'click',
+          control.ref,
+          '--trusted',
+          '--expect',
+          JSON.stringify({
+            kind: 'javascript',
+            predicate: `document.getElementById('${id}').checked`,
+          }),
+        ]).result;
+        assert.equal(clicked.page.elements.find((el) => el.id === id).checked, true);
+        assert(
+          clicked.changes.elements.updated.samples.some((el) => el.fields.checked?.after === true),
+        );
+        controls = clicked.page;
+      }
+      const checkbox = controls.elements.find((el) => el.id === 'transparent-checkbox');
+      const filled = ok([
+        'fill',
+        checkbox.ref,
+        'false',
+        '--json-value',
+        '--expect',
+        JSON.stringify({
+          kind: 'javascript',
+          predicate: "!document.getElementById('transparent-checkbox').checked",
+        }),
+      ]).result;
+      assert.equal(
+        filled.page.elements.find((el) => el.id === 'transparent-checkbox').checked,
+        false,
+      );
+
+      const removable = scan(['--selector', '#removable-control']);
+      const removed = assertFailure(
+        runCli(name, [
+          'click',
+          removable.elements[0].ref,
+          '--trusted',
+          '--expect',
+          JSON.stringify({ kind: 'element', selector: '#removable-control', state: 'hidden' }),
+        ]),
+        'removed scan scope',
+      );
+      assert.equal(removed.phase, 'scan');
+      assert.equal(removed.error.code, 'SCAN_SCOPE_NOT_FOUND');
+      assert.equal(removed.actionStatus, 'completed');
+      assert.equal(removed.completed, 1);
+      assert.equal(removed.expectation.passed, true);
+      assert.equal(js("return document.querySelector('#removable-control') === null"), true);
+
       const batch = call({
         maxOutputBytes: 100,
         commands: [
@@ -134,6 +220,9 @@ async function runScanFeedback() {
         rawResultChain: true,
         missingReferenceStops: true,
         invalidReferencePreflight: true,
+        liveSelection: true,
+        transparentControls: true,
+        passedExpectationRetained: true,
       };
     },
     async () => {

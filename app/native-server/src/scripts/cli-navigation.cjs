@@ -34,6 +34,11 @@ async function runNavigation() {
       ]).result;
       tabs.push(first.tabId);
       assert.equal(first.navigationStatus, 'committed');
+      assert.equal(first.message, 'Expected page condition satisfied');
+      assert.equal(first.url, first.page.url);
+      assert.equal(first.title, first.page.title);
+      assert.equal(first.pendingUrl, undefined);
+      assert.equal(first.tabStatus, undefined);
       assert(first.commit.documentId);
       assert.equal(first.page.scope.selector, 'main');
       ok(['click', findRef(first.page.elements, 'ready'), '--no-scan']);
@@ -43,11 +48,15 @@ async function runNavigation() {
       assert.equal(reused.tabId, first.tabId);
       assert.equal(reused.navigationStatus, 'not_requested');
       assert.equal(reused.page, undefined);
+      assert.equal(reused.url, undefined);
+      assert.equal(reused.title, undefined);
+      assert.equal(reused.message, 'Expected page condition satisfied');
       assert.equal(evaluate('return navigationGeneration'), generation);
       const reloaded = ok(['open', url, '--current', '--background', '--expect', condition]).result;
       assert.equal(reloaded.navigationStatus, 'committed');
       assert.notEqual(reloaded.commit.documentId, first.commit.documentId);
       assert.equal(reloaded.page.url, url);
+      assert.equal(reloaded.url, url);
       assert.equal(evaluate('return navigationGeneration'), generation + 1);
       const hash = ok([
         'open',
