@@ -15,6 +15,7 @@ const EXPECTED_TOOLS = [
   'performance_stop_trace',
   'performance_analyze_insight',
   'chrome_scan_compact',
+  'chrome_read_table',
   'chrome_read_page',
   'chrome_query_elements',
   'chrome_get_element_html',
@@ -60,6 +61,7 @@ const ANALYSIS_TOOLS = ['analysis_code', 'analysis_sourcemap', 'analysis_decode'
 const ALL_TOOLS = [...EXPECTED_TOOLS, ...ANALYSIS_TOOLS];
 
 const VALID_REQUIRED_ARGS: Record<string, Record<string, unknown>> = {
+  chrome_read_table: { tabId: 7, selector: '#fixture' },
   chrome_query_elements: { selector: '#fixture' },
   chrome_computer: { action: 'fill_form', elements: [{ selector: '#fixture', value: false }] },
   chrome_clipboard: { action: 'read_text' },
@@ -108,6 +110,24 @@ const INVALID_ARGS: Array<[string, Record<string, unknown>, string]> = [
   ['chrome_close_tabs', { tabIds: [7, '8'] }, 'args/tabIds/1'],
   ['chrome_cdp_batch', { commands: [null] }, 'args/commands/0'],
   ['chrome_cdp_batch', { commands: [{}] }, 'args/commands/0/method'],
+  [
+    'chrome_cdp_batch',
+    {
+      commands: [
+        { method: 'DOM.querySelector', paramRefs: { nodeId: { command: '0', path: [] } } },
+      ],
+    },
+    'args/commands/0/paramRefs/nodeId/command',
+  ],
+  [
+    'chrome_cdp_batch',
+    {
+      commands: [
+        { method: 'DOM.querySelector', paramRefs: { nodeId: { command: 0, path: 'root.nodeId' } } },
+      ],
+    },
+    'args/commands/0/paramRefs/nodeId/path',
+  ],
   [
     'chrome_cdp_batch',
     { commands: [{ method: 'Page.getFrameTree', extra: true }] },
@@ -256,18 +276,25 @@ describe('direct browser capability contracts', () => {
       for (const child of Object.values(schema.properties || {}))
         visit(child as Record<string, any>);
       if (schema.items) visit(schema.items);
+      if (schema.additionalProperties && typeof schema.additionalProperties === 'object')
+        visit(schema.additionalProperties);
       for (const child of schema.oneOf || []) visit(child);
     };
     for (const tool of TOOL_SCHEMAS) visit(tool.inputSchema);
     expect(counts).toEqual({
-      type: 623,
-      properties: 63,
-      required: 58,
-      additionalProperties: 63,
-      description: 520,
+      type: 637,
+      properties: 65,
+      required: 60,
+      additionalProperties: 66,
+      description: 529,
       enum: 55,
       oneOf: 5,
-      items: 11,
+      items: 12,
+      maxLength: 2,
+      maximum: 3,
+      minLength: 3,
+      minimum: 6,
+      maxItems: 1,
     });
   });
 
@@ -292,9 +319,9 @@ describe('direct browser capability contracts', () => {
     }
   });
 
-  test('keeps all 49 capabilities unique and discoverable', () => {
+  test('keeps all 50 capabilities unique and discoverable', () => {
     expect(TOOL_SCHEMAS.map((tool) => tool.name)).toEqual(ALL_TOOLS);
-    expect(new Set(ALL_TOOLS).size).toBe(49);
+    expect(new Set(ALL_TOOLS).size).toBe(50);
     for (const tool of TOOL_SCHEMAS) {
       expect(tool.inputSchema.type).toBe('object');
       expect(typeof tool.description).toBe('string');
@@ -352,6 +379,19 @@ describe('direct browser capability contracts', () => {
   });
 
   test.each([
+    [
+      'chrome_cdp_batch',
+      {
+        commands: [
+          { method: 'DOM.getDocument' },
+          {
+            method: 'DOM.querySelector',
+            params: { selector: '#fixture' },
+            paramRefs: { nodeId: { command: 0, path: ['root', 'nodeId'] } },
+          },
+        ],
+      },
+    ],
     ['analysis_code', { action: 'search', scriptId: '7', sessionId: 'S', tabId: 1, kind: 'call' }],
     ['analysis_sourcemap', { action: 'lookup', url: 'https://a.test/x.map', line: 0, column: 3 }],
     ['analysis_decode', { action: 'jwt', text: 'a.b.c', sanitizeOutput: false }],

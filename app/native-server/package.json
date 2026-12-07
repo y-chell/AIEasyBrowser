@@ -1,6 +1,6 @@
 {
   "name": "aieasybrowser-bridge",
-  "version": "0.5.8",
+  "version": "0.5.9",
   "description": "AIEasyBrowser Native Messaging bridge",
   "main": "dist/index.js",
   "bin": {
@@ -29,6 +29,7 @@
     "test:cli-table": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-table.cjs",
     "test:cli-navigation": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-navigation.cjs",
     "test:cli-shadow-frames": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-shadow-frames.cjs",
+    "test:cli-scan-feedback": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-scan-feedback.cjs",
     "test:cli-insights": "pnpm --filter aieasybrowser-shared build && pnpm run build && node src/scripts/cli-insights.cjs",
     "lint": "eslint 'src/**/*.{js,ts}'",
     "lint:fix": "eslint 'src/**/*.{js,ts}' --fix",

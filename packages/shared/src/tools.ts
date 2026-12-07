@@ -1527,14 +1527,14 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
   {
     name: TOOL_NAMES.BROWSER.CDP_BATCH,
     description:
-      'Send multiple Chrome DevTools Protocol commands to a tab using one shared debugger session. Use this to reduce browser round trips for flows like DOM.getDocument -> DOM.querySelector -> DOM.getBoxModel -> Input.dispatchMouseEvent. Good for trusted click sequences: mouseMoved -> mousePressed -> mouseReleased. Use bringToFront before actions on throttled background tabs.',
+      'Send multiple Chrome DevTools Protocol commands to a tab using one shared debugger session. paramRefs binds a top-level parameter to an earlier successful raw result, before output redaction/truncation: {nodeId:{command:0,path:["root","nodeId"]}}. Indices are zero-based; strings such as "$0.root.nodeId" remain literal. Missing/failed results reject that command without dispatch; continueOnError still applies. Use this for DOM.getDocument -> DOM.querySelector -> DOM.getBoxModel and trusted mouseMoved -> mousePressed -> mouseReleased sequences. Use bringToFront before actions on throttled background tabs.',
     inputSchema: {
       type: 'object',
       properties: {
         commands: {
           type: 'array',
           description:
-            'Commands to run in order. Each item supports method, params, label, and continueOnError.',
+            'Commands to run in order. Each item supports method, params, paramRefs, label, and continueOnError.',
           items: {
             type: 'object',
             properties: {
@@ -1549,6 +1549,20 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
               label: {
                 type: 'string',
                 description: 'Optional label copied into the result for easier matching.',
+              },
+              paramRefs: {
+                type: 'object',
+                description:
+                  'Top-level parameter names mapped to earlier raw results. A name must not also appear in params. Paths are arrays of own-property keys (use strings for array indices); an empty path selects the whole result.',
+                additionalProperties: {
+                  type: 'object',
+                  properties: {
+                    command: { type: 'integer', minimum: 0 },
+                    path: { type: 'array', maxItems: 32, items: { type: 'string', minLength: 1 } },
+                  },
+                  required: ['command', 'path'],
+                  additionalProperties: false,
+                },
               },
               continueOnError: {
                 type: 'boolean',

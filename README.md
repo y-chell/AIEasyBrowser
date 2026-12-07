@@ -184,6 +184,18 @@ Native selects expose `optionCount`, up to 20 `options` (label, value, disabled 
 
 `act` accepts up to 100 ordered `click`, `fill`, `select`, and `press` actions, with one final check and scan. It stops at the first failure and reports the confirmed completion count. Batch stable controls; split at navigation, DOM replacement, or steps requiring a new observation. File inputs receive the browser's own events from CDP file selection, without a second synthetic `input`/`change` pair. The returned `inputState` and `fileCount` describe the current control, which the site may clear or remove after consuming files; verify the site's upload result.
 
+Successful action commands that rescan also return `changes`, comparing the last scan with the new one without another browser call or delay. It reports observed element appearances, disappearances, state changes, text changes and document changes, with counts and at most five samples per category. Current samples use fresh refs; disappeared elements have no actionable ref. `basis:"last_scan"` includes any background updates since that scan, not just effects caused by the action. `observedOnly:true` means this is not a full DOM diff; `partial:true` marks scan truncation or errors. No observed change does not prove failure, and an observed change does not replace `--expect`. Transient messages between scans are not captured. `--no-scan` omits the summary.
+
+When a scan omits matched elements or text, `scanHints` provides up to five affected frames, returned counts, `matchedAtLeast` lower bounds, and a `nextScan` request that keeps the scope and respects scan limits. Use its frame and budgets with `scan`; if the larger scan is still truncated, scope a known unique container with `--selector` or use `chrome_query_elements`. Counts describe the scanned DOM scope, not a paginated dataset.
+
+CDP batches can pass earlier results through `paramRefs`. This example reads a target's box in one debugger session:
+
+```sh
+aieasybrowser --session research call chrome_cdp_batch '{"commands":[{"method":"DOM.getDocument"},{"method":"DOM.querySelector","params":{"selector":"#target"},"paramRefs":{"nodeId":{"command":0,"path":["root","nodeId"]}}},{"method":"DOM.getBoxModel","paramRefs":{"nodeId":{"command":1,"path":["nodeId"]}}}]}'
+```
+
+`command` is a zero-based earlier index, and `path` is an array of own-property keys (array indices are strings; `[]` selects the whole result). Referenced values retain their original types and use raw results before display redaction/truncation; returned output is still sanitized. A parameter cannot appear in both `params` and `paramRefs`. Invalid references fail before the batch starts; missing paths or failed source commands produce `CDP_RESULT_REF_ERROR` for the dependent command with `inputDispatched:false`. `continueOnError` controls whether subsequent commands run, and `executedCount` counts only dispatched commands. Earlier commands may already have run; inspect `results` before retrying. Ordinary strings such as `$0.root.nodeId` remain literal.
+
 Custom dropdowns reject a known-hidden document before clicking, with `PAGE_HIDDEN` and `inputDispatched:false`, so paused animations do not leave a half-open menu. Use `use --focus`, verify visibility and scan again. If the page hides after the menu opens, `inputDispatched:true` keeps the action state uncertain; observe before another mutation. Native `<select>` controls and ordinary form filling still work in background tabs.
 
 Click, fill, and select scroll offscreen targets immediately before measuring and checking occlusion, overriding site CSS smooth scrolling. Scope `--expect` to the actual result region; row counts across multiple tables do not verify one table's pagination.

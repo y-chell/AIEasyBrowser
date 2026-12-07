@@ -148,6 +148,174 @@ async function selectedScan(session = 'task') {
   return (scanned.result as any).elements[0].ref as string;
 }
 
+describe('bounded scan feedback', () => {
+  test('compares stable raw refs, reports state and text changes without another browser call', async () => {
+    const ref = await selectedScan();
+    const fixture = scanFixture();
+    fixture.frames[0].elements[0].attrs.hasValue = true;
+    fixture.frames[0].textBlocks = [{ tag: 'p', text: 'Saved successfully' }];
+    send.mockClear();
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(payload),
+    );
+    const response = await run({
+      command: 'act',
+      actions: [{ op: 'fill', ref, value: 'secret input' }],
+    });
+    const result = response.result as any;
+    expect(response.ok).toBe(true);
+    expect(result.changes).toMatchObject({
+      basis: 'last_scan',
+      observedOnly: true,
+      partial: false,
+      documentsChanged: [],
+      elements: {
+        appeared: { count: 0 },
+        disappeared: { count: 0 },
+        updated: {
+          count: 1,
+          samples: [
+            {
+              ref: result.page.elements[0].ref,
+              fields: { hasValue: { before: false, after: true } },
+            },
+          ],
+        },
+      },
+      text: {
+        appeared: { count: 1, samples: [{ text: 'Saved successfully' }] },
+        disappeared: { count: 1 },
+      },
+    });
+    expect(result.changes.fromSnapshot).not.toBe(result.changes.toSnapshot);
+    expect(JSON.stringify(result.changes)).not.toContain('secret input');
+    expect(send.mock.calls.map(([payload]) => payload.name)).toEqual([
+      'chrome_fill_or_select',
+      'chrome_scan_compact',
+    ]);
+  });
+
+  test('a scan revision alone is not a page change and no-scan omits changes', async () => {
+    const ref = await selectedScan();
+    const result = (await run({ command: 'act', actions: [{ op: 'click', ref }] })).result as any;
+    expect(result.changes.elements).toMatchObject({
+      appeared: { count: 0 },
+      disappeared: { count: 0 },
+      updated: { count: 0 },
+    });
+    const noScan = await run({
+      command: 'act',
+      scan: false,
+      actions: [{ op: 'click', ref: result.page.elements[0].ref }],
+    });
+    expect(noScan.result).not.toHaveProperty('changes');
+  });
+
+  test('navigation reports changed documents instead of matching reused raw refs', async () => {
+    const ref = await selectedScan();
+    const fixture = scanFixture(7, 'new-document');
+    fixture.title = 'Destination';
+    fixture.url = 'https://fixture.test/destination';
+    fixture.frames[0].elements[0].text = 'Different element';
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(payload),
+    );
+    const result = (await run({ command: 'act', actions: [{ op: 'click', ref }] })).result as any;
+    expect(result.changes).toMatchObject({
+      documentsChanged: [0],
+      title: { before: 'Fixture', after: 'Destination' },
+      url: { after: fixture.url },
+      elements: { appeared: { count: 0 }, disappeared: { count: 0 }, updated: { count: 0 } },
+    });
+  });
+
+  test('bounds samples, marks incomplete scans and never returns expired refs as actionable', async () => {
+    const ref = await selectedScan();
+    const fixture = scanFixture();
+    fixture.frames[0].elements = Array.from({ length: 9 }, (_, index) => ({
+      ...fixture.frames[0].elements[0],
+      ref: `ref_new_${index}`,
+    }));
+    fixture.frames[0].truncated = { elements: true };
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(payload),
+    );
+    const result = (await run({ command: 'act', actions: [{ op: 'click', ref }] })).result as any;
+    expect(result.changes.partial).toBe(true);
+    expect(result.changes.elements.appeared.count).toBe(9);
+    expect(result.changes.elements.appeared.samples).toHaveLength(5);
+    expect(result.changes.elements.disappeared.samples[0]).not.toHaveProperty('ref');
+  });
+
+  test('keeps identical raw refs in different frame documents separate', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    fixture.frames.push(scanFixture(7, 'child-document', 3).frames[0]);
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(payload),
+    );
+    const scanned = (await run({ command: 'scan' })).result as any;
+    fixture.frames[1].elements[0].attrs.hasValue = true;
+    const result = (
+      await run({ command: 'act', actions: [{ op: 'click', ref: scanned.elements[1].ref }] })
+    ).result as any;
+    expect(result.changes.elements.updated).toMatchObject({ count: 1, samples: [{ frameId: 3 }] });
+  });
+
+  test('counts duplicate text blocks and flags frame errors', async () => {
+    const ref = await selectedScan();
+    const fixture = scanFixture();
+    fixture.frames[0].textBlocks.push({ ...fixture.frames[0].textBlocks[0] });
+    fixture.errors.push('frame 3: inaccessible');
+    send.mockImplementation(async (payload) =>
+      payload.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(payload),
+    );
+    const result = (await run({ command: 'act', actions: [{ op: 'click', ref }] })).result as any;
+    expect(result.changes).toMatchObject({
+      partial: true,
+      text: { appeared: { count: 1 }, disappeared: { count: 0 } },
+    });
+  });
+
+  test('gives frame-specific counts and valid scan budgets when the global budget cuts a frame', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    fixture.frames.push(scanFixture(7, 'child-document', 3).frames[0]);
+    send.mockResolvedValueOnce(success(fixture));
+    const result = (await run({ command: 'scan', limit: 1, text: 1 })).result as any;
+    expect(result).toMatchObject({
+      truncated: true,
+      scanHints: [
+        {
+          frameId: 3,
+          elements: { returned: 0, matchedAtLeast: 1 },
+          text: { returned: 0, matchedAtLeast: 1 },
+          nextScan: { command: 'scan', frameId: 3, limit: 1, text: 1 },
+        },
+      ],
+    });
+  });
+
+  test('hints preserve the scope, cap budgets and are absent on a complete scan', async () => {
+    await selectedScan();
+    expect((await run({ command: 'scan' })).result).not.toHaveProperty('scanHints');
+    const filtered: any = scanFixture();
+    filtered.frames[0].counts = { elements: 1, textBlocks: 12 };
+    send.mockResolvedValueOnce(success(filtered));
+    expect((await run({ command: 'scan' })).result).not.toHaveProperty('scanHints');
+    const fixture: any = scanFixture();
+    fixture.scope = { selector: '#main', frameId: 0 };
+    fixture.frames[0].counts = { elements: 250, textBlocks: 90 };
+    fixture.frames[0].truncated = { elements: true, textBlocks: true };
+    send.mockResolvedValueOnce(success(fixture));
+    const result = (await run({ command: 'scan', selector: '#main', text: 0 })).result as any;
+    expect(result.scanHints[0]).toMatchObject({
+      elements: { returned: 1, matchedAtLeast: 250 },
+      nextScan: { command: 'scan', frameId: 0, selector: '#main', limit: 200, text: 0 },
+    });
+  });
+});
+
 describe('combined input, expectation and optional view', () => {
   test.each(['CDP_SESSION_NOT_STARTED', 'SCRIPT_GONE', 'INVALID_ARGUMENT'])(
     'preserves structured tool diagnostic %s through the CLI and log',

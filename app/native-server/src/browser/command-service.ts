@@ -21,6 +21,7 @@ import {
 import { logger, startTimer } from '../util/diag-log';
 import { AnalysisError, isAnalysisTool, runAnalysisTool } from '../analysis';
 import { DisplayWakeError, withDisplayAwake } from './display-awake';
+import { summarizeScanChanges, type ScanObservation } from './scan-changes';
 
 interface ElementTarget {
   ref: string;
@@ -35,6 +36,7 @@ interface BrowserSession {
   refs: Map<string, ElementTarget>;
   documents: Map<number, string>;
   scanOptions: ScanOptions;
+  observation?: ScanObservation;
   busy: boolean;
 }
 
@@ -334,6 +336,7 @@ export class BrowserCommandService {
   private invalidate(session: BrowserSession): void {
     session.refs.clear();
     session.documents.clear();
+    delete session.observation;
   }
 
   private target(session: BrowserSession): number {
@@ -465,6 +468,7 @@ export class BrowserCommandService {
     const frames: Record<string, unknown>[] = [];
     const refs = new Map<string, ElementTarget>();
     const documents = new Map<number, string>();
+    const scanHints: Record<string, unknown>[] = [];
     const errors: string[] = Array.isArray(payload.errors) ? payload.errors.slice(0, 10) : [];
     let truncated = (payload.errors?.length ?? 0) > errors.length || payload.frames.length > 20;
     for (const frame of payload.frames) {
@@ -480,6 +484,8 @@ export class BrowserCommandService {
         );
       }
       documents.set(frame.frameId, frame.documentId);
+      const elementsBefore = elements.length;
+      const textBefore = text.length;
       if (frames.length < 20)
         frames.push({
           frameId: frame.frameId,
@@ -572,12 +578,41 @@ export class BrowserCommandService {
         });
       }
       truncated ||= Object.values(frame.truncated || {}).some((value) => value === true);
+      const returnedElements = elements.length - elementsBefore;
+      const returnedText = text.length - textBefore;
+      const lowerBound = (value: unknown, returned: number) =>
+        typeof value === 'number' && Number.isSafeInteger(value) && value >= returned
+          ? value
+          : returned;
+      const matchedElements = lowerBound(frame.counts?.elements, frame.elements?.length ?? 0);
+      const matchedText = lowerBound(frame.counts?.textBlocks, frame.textBlocks?.length ?? 0);
+      if (
+        scanHints.length < 5 &&
+        ((frame.elements?.length ?? 0) > returnedElements ||
+          (frame.textBlocks?.length ?? 0) > returnedText ||
+          Object.values(frame.truncated || {}).some((v) => v === true))
+      ) {
+        scanHints.push({
+          frameId: frame.frameId,
+          elements: { returned: returnedElements, matchedAtLeast: matchedElements },
+          text: { returned: returnedText, matchedAtLeast: matchedText },
+          nextScan: {
+            command: 'scan',
+            frameId: frame.frameId,
+            limit: Math.min(200, Math.max(options.limit, matchedElements)),
+            text: options.text === 0 ? 0 : Math.min(80, Math.max(options.text, matchedText)),
+            ...(options.selector ? { selector: options.selector } : {}),
+          },
+          guidance:
+            'Counts are lower bounds in this scan scope. Scan this frame with the suggested budget; if still truncated, use --selector with a known unique container or chrome_query_elements.',
+        });
+      }
     }
     signal.throwIfAborted();
     session.refs = refs;
     session.documents = documents;
     session.scanOptions = options;
-    return {
+    const page = {
       tabId,
       title: payload.title,
       url: payload.url,
@@ -590,7 +625,10 @@ export class BrowserCommandService {
       frames,
       truncated,
       errors,
+      ...(scanHints.length ? { scanHints } : {}),
     };
+    session.observation = { page, documents: new Map(documents), targets: new Map(refs) };
+    return page;
   }
 
   private async run(
@@ -778,6 +816,7 @@ export class BrowserCommandService {
       }
       case 'act': {
         const tabId = this.target(session);
+        const before = session.observation;
         // Resolve the whole batch before sending any action, so malformed/foreign refs cannot cause partial execution.
         const actions = command.actions.map((action) => {
           if (action.op === 'press') {
@@ -843,6 +882,10 @@ export class BrowserCommandService {
         }
         state.phase = 'scan';
         const page = command.scan ? await this.scan(session, signal) : undefined;
+        const changes =
+          before && page && session.observation
+            ? summarizeScanChanges(before, session.observation)
+            : undefined;
         let view: unknown;
         if (command.view) {
           state.phase = 'view';
@@ -853,6 +896,7 @@ export class BrowserCommandService {
           completed: state.completed,
           ...(expectation === undefined ? {} : { expectation }),
           ...(page === undefined ? {} : { page }),
+          ...(changes === undefined ? {} : { changes }),
           ...(view === undefined ? {} : { view }),
         };
       }

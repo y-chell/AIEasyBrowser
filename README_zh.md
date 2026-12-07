@@ -186,6 +186,18 @@ aieasybrowser --session research open 'https://github.com/y-chell/AIEasyBrowser'
 
 `act` 一次最多执行 100 个 `click`、`fill`、`select`、`press`，只在末尾检查和扫描，遇到失败立即停止并返回已完成数量。适合批量填写或点击目标稳定的一组控件；页面导航、重建控件或必须读取上一步结果时，分段执行。文件上传由 CDP 选择文件并由浏览器发出事件，不再额外重发 `input`/`change`。返回的 `inputState` 和 `fileCount` 是操作后控件的当前状态：站点接收文件后清空或移除控件并不证明上传失败，须检查站点上传结果。
 
+动作成功并完成重扫后，还会返回 `changes`，复用上次扫描和新扫描比较，不增加浏览器调用或等待。摘要包含观察到的元素出现、消失、状态改变、文本变化和文档变化，每类给出数量及最多 5 个样本。当前元素使用新 ref，消失元素不附可操作 ref。`basis:"last_scan"` 表示变化可能包含上次扫描以来的页面后台更新，不能全部归因于这次动作；`observedOnly:true` 表示只比较扫描结果，`partial:true` 表示至少一侧存在截断或错误。没有观察到变化不等于动作失败，有变化也不能替代 `--expect`。两次扫描之间闪现又消失的提示不会被捕获；`--no-scan` 不返回摘要。
+
+扫描遗漏已匹配的元素或文本时，`scanHints` 最多列出 5 个受影响的 frame，提供已返回数量、`matchedAtLeast` 匹配数量下界，以及保留局部范围且不超出预算上限的 `nextScan` 请求。把其中的 frame 和预算用于下一次 `scan`；扩大预算后仍截断时，用 `--selector` 限定已知的唯一容器或调用 `chrome_query_elements`。数量仅描述本次扫描的 DOM 范围，不代表分页数据总量。
+
+CDP 批处理可以通过 `paramRefs` 引用前序结果。下面在一次调试会话中读取目标元素的盒模型：
+
+```sh
+aieasybrowser --session research call chrome_cdp_batch '{"commands":[{"method":"DOM.getDocument"},{"method":"DOM.querySelector","params":{"selector":"#target"},"paramRefs":{"nodeId":{"command":0,"path":["root","nodeId"]}}},{"method":"DOM.getBoxModel","paramRefs":{"nodeId":{"command":1,"path":["nodeId"]}}}]}'
+```
+
+`command` 是从 0 开始的前序命令下标，`path` 是自有属性键数组，数组索引也写成字符串，空数组选择整个结果。传递值保留原类型，取自展示脱敏和截断之前的原始结果；返回内容仍按原规则脱敏。同一个参数不能同时出现在 `params` 和 `paramRefs`。非法引用会在批处理开始前失败；路径不存在或前序命令失败时，依赖命令返回 `CDP_RESULT_REF_ERROR` 和 `inputDispatched:false`。`continueOnError` 决定是否继续后续命令，`executedCount` 只统计实际发送的命令。前序操作可能已经执行，重试前先看 `results`。普通 `$0.root.nodeId` 字符串保持字面值。
+
 自定义下拉框在已知隐藏的页面中会于点击前返回 `PAGE_HIDDEN`、`inputDispatched:false`，避免暂停的动画留下半开的菜单。用 `use --focus` 后核对可见状态并重新扫描；如果菜单打开后页面才隐藏，返回 `inputDispatched:true`，动作状态仍不确定，应先观察。原生 `<select>` 和普通表单填写仍可在后台工作。
 
 点击、填写和选择屏幕外控件时，工具使用即时滚动后再做位置与遮挡检查，避免网站的 CSS 平滑滚动让检查发生在旧位置。`--expect` 应限定实际结果区域；同页多张表格的行数不能合并作为某张表的分页结果。

@@ -35,6 +35,7 @@ interface CdpBatchItem {
   params?: Record<string, unknown>;
   label?: string;
   continueOnError?: boolean;
+  paramRefs?: Record<string, { command: number; path: string[] }>;
 }
 
 interface CdpBatchParams {
@@ -162,6 +163,48 @@ function serializeError(error: unknown): { message: string } {
   return { message: sanitizeText(raw).text };
 }
 
+const forbiddenRefKeys = new Set(['__proto__', 'prototype', 'constructor']);
+
+function validateParamRefs(command: CdpBatchItem, index: number): string | undefined {
+  if (command.paramRefs === undefined) return;
+  if (!isPlainParams(command.paramRefs)) return 'paramRefs must be an object';
+  for (const [key, ref] of Object.entries(command.paramRefs)) {
+    if (forbiddenRefKeys.has(key) || Object.hasOwn(command.params || {}, key))
+      return `paramRefs.${key} must name a safe parameter absent from params`;
+    if (
+      !ref ||
+      typeof ref !== 'object' ||
+      Array.isArray(ref) ||
+      Object.keys(ref).some((field) => field !== 'command' && field !== 'path') ||
+      !Number.isInteger(ref.command) ||
+      ref.command < 0 ||
+      ref.command >= index ||
+      !Array.isArray(ref.path) ||
+      ref.path.length > 32 ||
+      ref.path.some((part) => typeof part !== 'string' || !part || forbiddenRefKeys.has(part))
+    )
+      return `paramRefs.${key} requires an earlier zero-based command and a safe path array`;
+  }
+}
+
+function resolveParamRefs(command: CdpBatchItem, rawResults: Map<number, unknown>) {
+  const params = { ...command.params };
+  for (const [key, ref] of Object.entries(command.paramRefs || {})) {
+    if (!rawResults.has(ref.command))
+      throw new Error(`Command ${ref.command} did not return a successful result`);
+    let value = rawResults.get(ref.command);
+    for (const part of ref.path) {
+      if (value === null || typeof value !== 'object' || !Object.hasOwn(value, part))
+        throw new Error(`Command ${ref.command} result is missing the requested path for ${key}`);
+      value = (value as Record<string, unknown>)[part];
+    }
+    if (value === undefined)
+      throw new Error(`Command ${ref.command} result is undefined for ${key}`);
+    params[key] = value;
+  }
+  return params;
+}
+
 abstract class CdpBaseTool extends BaseBrowserToolExecutor {
   protected createJsonSuccess(payload: Record<string, unknown>): ToolResult {
     return createStructuredToolResult(payload);
@@ -203,6 +246,7 @@ abstract class CdpBaseTool extends BaseBrowserToolExecutor {
     params: Record<string, unknown> | undefined,
     options: { timeoutMs: number; maxOutputBytes: number; sanitizeOutput: boolean },
     sessionId?: string,
+    captureResult?: (value: unknown) => void,
   ) {
     const startedAt = performance.now();
     const sentAt = Date.now();
@@ -211,13 +255,17 @@ abstract class CdpBaseTool extends BaseBrowserToolExecutor {
         cdpSessionManager.sendCommand(tabId, method, params || {}, sessionId),
         options.timeoutMs,
       );
+      const receivedAt = Date.now();
+      const elapsedMs = Math.round(performance.now() - startedAt);
+      const serialized = serializeResult(rawResult, options);
+      captureResult?.(rawResult);
       return {
         success: true,
         method,
         sentAt,
-        receivedAt: Date.now(),
-        elapsedMs: Math.round(performance.now() - startedAt),
-        ...serializeResult(rawResult, options),
+        receivedAt,
+        elapsedMs,
+        ...serialized,
       };
     } catch (error) {
       return {
@@ -296,6 +344,14 @@ class CdpBatchTool extends CdpBaseTool {
       if (!isPlainParams(command?.params)) {
         return createErrorResponse(`commands[${index}].params must be an object`);
       }
+      const refError = validateParamRefs(command, index);
+      if (refError)
+        return this.createJsonSuccess({
+          success: false,
+          code: 'INVALID_ARGUMENT',
+          inputDispatched: false,
+          error: `commands[${index}].${refError}`,
+        });
     }
 
     try {
@@ -305,6 +361,12 @@ class CdpBatchTool extends CdpBaseTool {
       const options = this.normalizeOptions(args || {});
       const sessionId = this.resolveSessionId(tab.id, args?.sessionId, executionContext);
       const results: Array<Record<string, unknown>> = [];
+      const rawResults = new Map<number, unknown>();
+      const referenced = new Set(
+        commands.flatMap((command) =>
+          Object.values(command.paramRefs || {}).map((ref) => ref.command),
+        ),
+      );
       let stoppedAt: number | undefined;
 
       await cdpSessionManager.withSession(tab.id, 'cdp-batch', async () => {
@@ -315,12 +377,30 @@ class CdpBatchTool extends CdpBaseTool {
         for (let index = 0; index < commands.length; index += 1) {
           const command = commands[index];
           const method = normalizeMethod(command.method);
+          let params: Record<string, unknown>;
+          try {
+            params = resolveParamRefs(command, rawResults);
+          } catch (error) {
+            results.push({
+              index,
+              method,
+              label: command.label,
+              success: false,
+              code: 'CDP_RESULT_REF_ERROR',
+              inputDispatched: false,
+              error: serializeError(error),
+            });
+            if (command.continueOnError === true) continue;
+            stoppedAt = index;
+            break;
+          }
           const result = await this.sendCdpCommand(
             tab.id!,
             method,
-            command.params,
+            params,
             options,
             sessionId,
+            referenced.has(index) ? (raw) => rawResults.set(index, raw) : undefined,
           );
           results.push({
             index,
@@ -343,7 +423,7 @@ class CdpBatchTool extends CdpBaseTool {
         windowId: tab.windowId,
         ...(sessionId ? { sessionId } : {}),
         requestedCount: commands.length,
-        executedCount: results.length,
+        executedCount: results.filter((result) => result.sentAt !== undefined).length,
         stoppedAt,
         sanitizeOutput: options.sanitizeOutput,
         results,

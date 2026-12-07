@@ -158,6 +158,166 @@ describe('chrome_cdp_session lifecycle', () => {
   });
 });
 
+describe('CDP batch result references', () => {
+  test('chains raw results even when displayed results are truncated or redacted', async () => {
+    vi.mocked(cdpSessionManager.sendCommand)
+      .mockResolvedValueOnce({ root: { nodeId: 42 }, padding: 'x'.repeat(500) })
+      .mockResolvedValueOnce({ result: { token: 'secret-token', values: [false, 0, null] } });
+    const result = body(
+      await cdpBatchTool.execute({
+        tabId: 7,
+        maxOutputBytes: 100,
+        commands: [
+          { method: 'DOM.getDocument' },
+          {
+            method: 'DOM.querySelector',
+            params: { selector: '#fixture' },
+            paramRefs: { nodeId: { command: 0, path: ['root', 'nodeId'] } },
+          },
+          {
+            method: 'Test.consume',
+            paramRefs: {
+              token: { command: 1, path: ['result', 'token'] },
+              value: { command: 1, path: ['result', 'values', '0'] },
+            },
+          },
+        ],
+      }),
+    );
+    expect(result).toMatchObject({ success: true, executedCount: 3 });
+    expect(result.results[0].truncated).toBe(true);
+    expect(cdpSessionManager.sendCommand).toHaveBeenNthCalledWith(
+      2,
+      7,
+      'DOM.querySelector',
+      { selector: '#fixture', nodeId: 42 },
+      undefined,
+    );
+    expect(cdpSessionManager.sendCommand).toHaveBeenLastCalledWith(
+      7,
+      'Test.consume',
+      { token: 'secret-token', value: false },
+      undefined,
+    );
+    expect(JSON.stringify(result)).not.toContain('secret-token');
+    expect(cdpSessionManager.withSession).toHaveBeenCalledOnce();
+  });
+
+  test('keeps dollar strings literal and supports whole-result and falsey references', async () => {
+    vi.mocked(cdpSessionManager.sendCommand).mockResolvedValueOnce({ zero: 0, empty: null });
+    expect(
+      body(
+        await cdpBatchTool.execute({
+          tabId: 7,
+          commands: [
+            { method: 'Test.source', params: { expression: '$0.root.nodeId' } },
+            {
+              method: 'Test.consume',
+              paramRefs: {
+                whole: { command: 0, path: [] },
+                zero: { command: 0, path: ['zero'] },
+                empty: { command: 0, path: ['empty'] },
+              },
+            },
+          ],
+        }),
+      ).success,
+    ).toBe(true);
+    expect(cdpSessionManager.sendCommand).toHaveBeenNthCalledWith(
+      1,
+      7,
+      'Test.source',
+      { expression: '$0.root.nodeId' },
+      undefined,
+    );
+    expect(cdpSessionManager.sendCommand).toHaveBeenLastCalledWith(
+      7,
+      'Test.consume',
+      { whole: { zero: 0, empty: null }, zero: 0, empty: null },
+      undefined,
+    );
+  });
+
+  test.each<Record<string, unknown>>([
+    { paramRefs: { nodeId: { command: 1, path: ['nodeId'] } } },
+    { paramRefs: { nodeId: { command: -1, path: ['nodeId'] } } },
+    { paramRefs: { nodeId: { command: 0, path: ['__proto__'] } } },
+    { paramRefs: { constructor: { command: 0, path: [] } } },
+    { params: { nodeId: 3 }, paramRefs: { nodeId: { command: 0, path: [] } } },
+    { paramRefs: null },
+    { paramRefs: { nodeId: { command: 0, path: 'root.nodeId' } } },
+  ])('rejects invalid refs before any debugger IO: %j', async (invalid) => {
+    const result = body(
+      await cdpBatchTool.execute({
+        tabId: 7,
+        bringToFront: true,
+        commands: [
+          { method: 'DOM.getDocument' },
+          { method: 'DOM.querySelector', ...invalid } as any,
+        ],
+      }),
+    );
+    expect(result).toMatchObject({
+      success: false,
+      code: 'INVALID_ARGUMENT',
+      inputDispatched: false,
+    });
+    expect(cdpSessionManager.withSession).not.toHaveBeenCalled();
+    expect(cdpSessionManager.sendCommand).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])(
+    'missing paths do not dispatch, continueOnError=%s',
+    async (continueOnError) => {
+      vi.mocked(cdpSessionManager.sendCommand).mockResolvedValueOnce({ root: null });
+      const result = body(
+        await cdpBatchTool.execute({
+          tabId: 7,
+          commands: [
+            { method: 'DOM.getDocument' },
+            {
+              method: 'DOM.querySelector',
+              continueOnError,
+              paramRefs: { nodeId: { command: 0, path: ['root', 'nodeId'] } },
+            },
+            { method: 'Page.getFrameTree' },
+          ],
+        }),
+      );
+      expect(result).toMatchObject({ success: false, executedCount: continueOnError ? 2 : 1 });
+      expect(result.results[1]).toMatchObject({
+        success: false,
+        code: 'CDP_RESULT_REF_ERROR',
+        inputDispatched: false,
+      });
+      expect(result.results[1]).not.toHaveProperty('sentAt');
+      expect(result.stoppedAt).toBe(continueOnError ? undefined : 1);
+      expect(vi.mocked(cdpSessionManager.sendCommand).mock.calls.map((call) => call[1])).toEqual(
+        continueOnError ? ['DOM.getDocument', 'Page.getFrameTree'] : ['DOM.getDocument'],
+      );
+    },
+  );
+
+  test('failed sources cannot become parameters even if execution continues', async () => {
+    vi.mocked(cdpSessionManager.sendCommand).mockRejectedValueOnce(new Error('source failed'));
+    const result = body(
+      await cdpBatchTool.execute({
+        tabId: 7,
+        commands: [
+          { method: 'DOM.getDocument', continueOnError: true },
+          {
+            method: 'DOM.querySelector',
+            paramRefs: { nodeId: { command: 0, path: ['root', 'nodeId'] } },
+          },
+        ],
+      }),
+    );
+    expect(result).toMatchObject({ success: false, executedCount: 1, stoppedAt: 1 });
+    expect(result.results[1].code).toBe('CDP_RESULT_REF_ERROR');
+    expect(cdpSessionManager.sendCommand).toHaveBeenCalledOnce();
+  });
+});
+
 describe('chrome_cdp_session events', () => {
   test('buffers only subscribed methods with monotonic cursors', async () => {
     await session({ action: 'start', events: ['Runtime', 'Network.requestWillBeSent'] });
