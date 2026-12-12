@@ -56,6 +56,34 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function recovery(code: string, state: WorkflowState, command: BrowserCommand, selected?: number) {
+  const tabId =
+    command.command === 'call' && typeof command.args.tabId === 'number'
+      ? command.args.tabId
+      : selected;
+  if (
+    !tabId ||
+    code === 'TARGET_CLOSED' ||
+    state.phase === 'open' ||
+    (command.command === 'call' && !command.expect && !command.view)
+  )
+    return undefined;
+  const uncertain = state.actionStatus !== 'not_started';
+  if (
+    !uncertain &&
+    !['STALE_REF', 'STALE_DOCUMENT', 'NOT_INTERACTABLE', 'PAGE_HIDDEN', 'TIMEOUT'].includes(code)
+  )
+    return undefined;
+  return {
+    tabId,
+    next: tabId === selected ? { command: 'scan' } : { command: 'use', tabId },
+    ...(uncertain ? { doNotReplay: true } : {}),
+    guidance: uncertain
+      ? 'Inspect the result before any further input. Do not repeat completed or uncertain actions.'
+      : 'Observe the selected tab again. Use only fresh refs from scan or find.',
+  };
+}
+
 function decodeToolResult(result: BrowserToolResult, toolName: string): unknown {
   let payload: unknown = result.structuredContent;
   if (payload === undefined) {
@@ -202,7 +230,13 @@ export class BrowserCommandService {
         requestId: this.currentCommandId(),
         code: 'INVALID_ARGUMENT',
       });
-      return browserFailure('INVALID_ARGUMENT', message);
+      const actionIssue = parsed.error.issues.some((issue) => issue.path[0] === 'actions');
+      return browserFailure(
+        'INVALID_ARGUMENT',
+        actionIssue
+          ? `${message}. Each action needs op, e.g. [{"op":"click","ref":"<ref>"}]. See act --help.`
+          : message,
+      );
     }
     const command = parsed.data;
     const elapsed = startTimer();
@@ -317,14 +351,20 @@ export class BrowserCommandService {
         completed: state.completed,
         code,
       });
+      const hint = recovery(code, state, command, session.tabId);
       return {
         ok: false,
         session: command.session,
         error: {
           code,
           message,
-          ...(cause instanceof BrowserCommandError && cause.details
-            ? { details: cause.details }
+          ...(hint || (cause instanceof BrowserCommandError && cause.details)
+            ? {
+                details: {
+                  ...(cause instanceof BrowserCommandError ? cause.details : {}),
+                  ...(hint ? { recovery: hint } : {}),
+                },
+              }
             : {}),
         },
         ...state,
@@ -442,6 +482,7 @@ export class BrowserCommandService {
         tabId,
         frameId: options.frameId,
         ...(options.selector ? { selector: options.selector } : {}),
+        ...(options.find ? { find: options.find } : {}),
         maxElements: options.limit,
         maxTextBlocks: options.text,
         includeCoordinates: false,
@@ -452,6 +493,21 @@ export class BrowserCommandService {
       throw new BrowserCommandError(
         'INVALID_SCAN',
         'The scan did not return the selected tab and frame documents',
+      );
+    }
+    if (
+      options.find &&
+      (!payload.frames.length ||
+        !isRecord(payload.find) ||
+        (['name', 'role', 'context', 'exact'] as const).some(
+          (key) => options.find?.[key] !== payload.find[key],
+        ) ||
+        (options.frameId !== undefined &&
+          (payload.frames.length !== 1 || payload.frames[0]?.frameId !== options.frameId)))
+    ) {
+      throw new BrowserCommandError(
+        'INVALID_SCAN',
+        'Find filter not confirmed; reload the matching extension and scan again',
       );
     }
     if (
@@ -467,6 +523,10 @@ export class BrowserCommandService {
     const elements: Record<string, unknown>[] = [];
     const text: Record<string, unknown>[] = [];
     const frames: Record<string, unknown>[] = [];
+    const tables: Record<string, unknown>[] = [];
+    let tablesTruncated = false;
+    let matchedAtLeast = 0;
+    let incomplete = false;
     const refs = new Map<string, ElementTarget>();
     const documents = new Map<number, string>();
     const scanHints: Record<string, unknown>[] = [];
@@ -485,6 +545,28 @@ export class BrowserCommandService {
         );
       }
       documents.set(frame.frameId, frame.documentId);
+      tablesTruncated ||= frame.tablesTruncated === true;
+      for (const table of Array.isArray(frame.tables) ? frame.tables : []) {
+        if (tables.length === 5) {
+          tablesTruncated = true;
+          break;
+        }
+        if (
+          !isRecord(table) ||
+          typeof table.selector !== 'string' ||
+          !table.selector ||
+          table.selector.length > 2048
+        )
+          continue;
+        tables.push({
+          frameId: frame.frameId,
+          selector: table.selector,
+          ...(typeof table.label === 'string' ? { label: table.label.slice(0, 83) } : {}),
+          ...(Array.isArray(table.headers)
+            ? { headers: table.headers.slice(0, 5).map((s: unknown) => String(s).slice(0, 63)) }
+            : {}),
+        });
+      }
       const elementsBefore = elements.length;
       const textBefore = text.length;
       if (frames.length < 20)
@@ -604,6 +686,8 @@ export class BrowserCommandService {
           ? value
           : returned;
       const matchedElements = lowerBound(frame.counts?.elements, frame.elements?.length ?? 0);
+      matchedAtLeast += matchedElements;
+      incomplete ||= frame.truncated?.elements === true || matchedElements > returnedElements;
       const matchedText = lowerBound(frame.counts?.textBlocks, frame.textBlocks?.length ?? 0);
       if (
         scanHints.length < 5 &&
@@ -621,9 +705,11 @@ export class BrowserCommandService {
             limit: Math.min(200, Math.max(options.limit, matchedElements)),
             text: options.text === 0 ? 0 : Math.min(80, Math.max(options.text, matchedText)),
             ...(options.selector ? { selector: options.selector } : {}),
+            ...(options.find ? { find: options.find } : {}),
           },
-          guidance:
-            'Counts are lower bounds in this scan scope. Scan this frame with the suggested budget; if still truncated, use --selector with a known unique container or chrome_query_elements.',
+          guidance: options.find
+            ? 'Repeat find with the frame and a larger limit, or narrow the name, role or context.'
+            : 'Counts are lower bounds in this scan scope. Scan this frame with the suggested budget; if still truncated, use --selector with a known unique container or chrome_query_elements.',
         });
       }
     }
@@ -631,6 +717,18 @@ export class BrowserCommandService {
     session.refs = refs;
     session.documents = documents;
     session.scanOptions = options;
+    const match = options.find && {
+      filter: options.find,
+      matchedAtLeast,
+      status:
+        matchedAtLeast > 1
+          ? 'multiple'
+          : incomplete || errors.length
+            ? 'incomplete'
+            : matchedAtLeast
+              ? 'unique'
+              : 'none',
+    };
     const page = {
       tabId,
       title: payload.title,
@@ -640,9 +738,11 @@ export class BrowserCommandService {
         ? { scope: { selector: options.selector, frameId: options.frameId ?? 0 } }
         : {}),
       elements,
+      ...(match ? { match } : {}),
+      ...(tables.length || tablesTruncated ? { tables, tablesTruncated } : {}),
       text,
       frames,
-      truncated,
+      truncated: truncated || tablesTruncated || incomplete,
       errors,
       ...(scanHints.length ? { scanHints } : {}),
     };
@@ -700,7 +800,7 @@ export class BrowserCommandService {
         signal.throwIfAborted();
         this.invalidate(session);
         session.tabId = command.tabId;
-        delete session.scanOptions.selector;
+        session.scanOptions = { limit: 40, text: 10 };
         return {
           ...selected,
           ...(isRecord(focused) && focused.focusVerification
@@ -712,14 +812,14 @@ export class BrowserCommandService {
         };
       }
       case 'open': {
-        if (command.selector && (!command.expect || !command.scan))
+        if ((command.selector || command.find) && (!command.expect || !command.scan))
           throw new BrowserCommandError(
             'INVALID_ARGUMENT',
-            '--selector requires --expect and a scan',
+            '--selector and --find require a readiness check and a scan',
           );
         const tabId = command.current ? this.target(session) : undefined;
         this.invalidate(session);
-        delete session.scanOptions.selector;
+        session.scanOptions = { limit: 40, text: 10 };
         state.actionStatus = 'unknown';
         let opened;
         try {
@@ -771,6 +871,7 @@ export class BrowserCommandService {
                 text: command.text,
                 frameId: 0,
                 selector: command.selector,
+                find: command.find,
               })
             : undefined;
           // tabs.create/update snapshots may still describe the previous document.
@@ -800,6 +901,7 @@ export class BrowserCommandService {
       }
       case 'scan':
         return this.scan(session, signal, {
+          find: command.find,
           limit: command.limit,
           text: command.text,
           frameId: command.frameId,
@@ -845,6 +947,8 @@ export class BrowserCommandService {
         );
       }
       case 'act': {
+        if (command.changesOnly && !command.scan)
+          throw new BrowserCommandError('INVALID_ARGUMENT', 'Choose either --changes or --no-scan');
         const tabId = this.target(session);
         const before = session.observation;
         // Resolve the whole batch before sending any action, so malformed/foreign refs cannot cause partial execution.
@@ -915,7 +1019,7 @@ export class BrowserCommandService {
         const page = command.scan ? await this.scan(session, signal) : undefined;
         const changes =
           before && page && session.observation
-            ? summarizeScanChanges(before, session.observation)
+            ? summarizeScanChanges(before, session.observation, command.changesOnly)
             : undefined;
         let view: unknown;
         if (command.view) {
@@ -926,7 +1030,22 @@ export class BrowserCommandService {
           actionStatus: 'completed',
           completed: state.completed,
           ...(expectation === undefined ? {} : { expectation }),
-          ...(page === undefined ? {} : { page }),
+          ...(page === undefined
+            ? {}
+            : command.changesOnly
+              ? {
+                  observation: {
+                    snapshot: page.snapshot,
+                    truncated: page.truncated,
+                    errors: page.errors,
+                    scope: page.scope,
+                    match: page.match,
+                    ...(page.truncated || page.errors.length
+                      ? { next: 'Use find or scan for full current targets.' }
+                      : {}),
+                  },
+                }
+              : { page }),
           ...(changes === undefined ? {} : { changes }),
           ...(view === undefined ? {} : { view }),
         };

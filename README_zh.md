@@ -162,11 +162,33 @@ New-Item -ItemType Junction -Path "$HOME/.claude/skills/aieasybrowser" -Target $
 aieasybrowser health
 aieasybrowser --session demo tabs --match github
 aieasybrowser --session demo use 123
-aieasybrowser --session demo scan
-aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Results"}'
+aieasybrowser --session demo find "Search" --role button --exact
+aieasybrowser --session demo click <ref> --expect-text "Results" --changes
 ```
 
 把 tab ID 和 ref 换成上一步返回的值。`--session` 是任务名，同一个任务的命令用同一个名字，它会记住选中的标签和最近一次扫描。每条命令输出一份 JSON，看 `ok` 判断成败。截图、抓包、断点等高级工具先用 `tools` 查找，再用 `describe` 看参数，最后用 `call` 调用。
+
+### 按目标查找和验证
+
+知道控件名称时直接用 `find`，不必先获取整页或猜 CSS。需要同时填写多个不同字段时用一次 `scan`，把同一份结果里的 ref 交给 `act`。每一次 `find` 或 `scan` 都会替换之前的引用。
+
+```powershell
+aieasybrowser --session demo find "编辑" --role button --context "张三" --exact
+aieasybrowser --session demo find --role combobox --limit 5
+aieasybrowser --session demo open 'https://example.org/settings' --expect-text '设置' --find '版本'
+aieasybrowser --session demo scan --selector 'main'
+aieasybrowser --session demo act '[{"op":"fill","ref":"<field>","value":"示例"},{"op":"click","ref":"<save>"}]' --expect-text '保存成功' --changes
+```
+
+`find [名称]` 在元素数量限制之前筛选控件。名称匹配显示文字、标签或占位符，`--exact` 要求名称完整匹配；`--role` 精确匹配角色，`--context` 匹配附近字段标签、条目标题或首个行标题/单元格中的部分文字。各条件同时满足，忽略大小写、全半角及连续空白，不搜索输入值。至少提供名称、角色、上下文之一。默认搜索可读 frame，每次最多返回 8 个控件（`--limit 1..200`）和 3 条参考文本。可用 `--frame`、`--selector` 限定范围。`open --find <名称>` 需配合就绪检查，沿用 `open` 的顶层扫描预算。
+
+`match.status` 的 `none`、`unique`、`multiple`、`incomplete` 分别表示当前范围内未匹配、唯一匹配、多项匹配、证据不足。`matchedAtLeast` 是下界。只返回一项不代表唯一，文本预算耗尽也不代表控件查找不完整。查找不会点击，未匹配时 `ok:true` 仅表示查找执行成功。动作和等待重扫沿用筛选，改名的控件可能不再匹配；新弹窗、其他控件或表格用不带筛选的 `scan` 查看。`use` 和 `open` 重新设置扫描范围与预算。
+
+`--expect-text` 等价于 `--expect '{"kind":"text","text":"..."}'`，二选一。避免使用操作前已经存在的文字；涉及特定行或账号时，用只读条件验证对应元素。动作默认返回完整扫描及变化。`--changes` 仍重扫，但只返回 `observation`（快照、范围、截断和错误等）、`changes` 和已请求的验证或截图，不重复输出整个页面和下拉选项数组。新增或更新样本的 ref 可直接使用。只需验证时用 `--no-scan`，它不产生新 ref，不能与 `--changes` 同用。遇到过期引用或已执行动作后的验证失败时，查看 `error.details.recovery` 的目标及下一步；`doNotReplay:true` 时只观察，不重放。
+
+`scan` 还会保留主要内容、表单和对话框中视口内的短段落，不把它们推断为操作成功。`tables` 提供至多 5 个可见原生表格的候选选择器、frame 和可用的标题或表头；`tablesTruncated` 提示还有未展示的候选或未完成遍历。用 `table` 读取目标，仍需检查表格类型和数据覆盖范围。升级后，`health` 的 `cliVersion`、`bridge.version`、`extension.version` 应一致；出现 `versionWarning` 时加载对应构建并重新加载扩展（会清空任务会话）。
+
+### 打开和观察页面
 
 已知目标页面的就绪条件时，可以将打开、等待和扫描合并成一条命令：
 

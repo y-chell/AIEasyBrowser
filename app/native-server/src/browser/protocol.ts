@@ -8,7 +8,22 @@ const common = {
   timeoutMs: z.number().int().min(1).max(120_000).default(60_000),
 };
 const frameId = z.number().int().nonnegative();
+const find = z
+  .object({
+    name: z.string().trim().min(1).max(160).optional(),
+    role: z.string().trim().min(1).max(64).optional(),
+    context: z.string().trim().min(1).max(80).optional(),
+    exact: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (filter) => Boolean(filter.name || filter.role || filter.context),
+    'Provide a name, --role or --context',
+  )
+  .refine((filter) => !filter.exact || Boolean(filter.name), '--exact requires a name')
+  .optional();
 const scanOptions = {
+  find,
   limit: z.number().int().min(1).max(200).default(40),
   text: z.number().int().min(0).max(80).default(10),
   frameId: frameId.optional(),
@@ -104,6 +119,7 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
       url: z.string().url(),
       current: z.boolean().default(false),
       background: z.boolean().default(false),
+      find,
       expect: browserConditionSchema.optional(),
       scan: z.boolean().default(true),
       selector: z.string().trim().min(1).max(2048).optional(),
@@ -135,6 +151,7 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
       command: z.literal('act'),
       ...common,
       actions: z.array(browserActionSchema).min(1).max(100),
+      changesOnly: z.boolean().optional(),
       expect: browserConditionSchema.optional(),
       scan: z.boolean().default(true),
       view: z.boolean().default(false),
@@ -182,7 +199,7 @@ export type BrowserCommand = z.infer<typeof browserCommandSchema>;
 export type BrowserAction = z.infer<typeof browserActionSchema>;
 export type ScanOptions = Pick<
   Extract<BrowserCommand, { command: 'scan' }>,
-  'limit' | 'text' | 'frameId' | 'selector'
+  'limit' | 'text' | 'frameId' | 'selector' | 'find'
 >;
 export type ActionStatus = 'not_started' | 'completed' | 'partial' | 'unknown';
 

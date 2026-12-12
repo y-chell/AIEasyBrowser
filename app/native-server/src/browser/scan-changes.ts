@@ -24,7 +24,11 @@ function samples(items: Record<string, unknown>[]) {
 }
 
 // Raw element refs are stable within one document; CLI refs deliberately change on every scan.
-export function summarizeScanChanges(before: ScanObservation, after: ScanObservation) {
+export function summarizeScanChanges(
+  before: ScanObservation,
+  after: ScanObservation,
+  compact = false,
+) {
   const documentsChanged = [
     ...new Set([...before.documents.keys(), ...after.documents.keys()]),
   ].filter((id) => before.documents.get(id) !== after.documents.get(id));
@@ -47,22 +51,35 @@ export function summarizeScanChanges(before: ScanObservation, after: ScanObserva
   const appeared: Record<string, unknown>[] = [];
   const disappeared: Record<string, unknown>[] = [];
   const updated: Record<string, unknown>[] = [];
+  const brief = (item: Record<string, unknown>) => {
+    if (!compact || !Array.isArray(item.options)) return item;
+    const { options: _options, ...rest } = item;
+    return { ...rest, optionsOmitted: true };
+  };
   for (const [key, element] of current) {
     const old = previous.get(key);
-    if (!old) appeared.push(element);
+    if (!old) appeared.push(brief(element));
     else {
       const fields: Record<string, unknown> = {};
       for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
         if (field === 'ref' || field === 'frameId') continue;
         if (JSON.stringify(old[field]) !== JSON.stringify(element[field]))
-          fields[field] = { before: old[field] ?? null, after: element[field] ?? null };
+          fields[field] =
+            compact && field === 'options'
+              ? { changed: true, valuesOmitted: true }
+              : { before: old[field] ?? null, after: element[field] ?? null };
       }
       if (Object.keys(fields).length)
-        updated.push({ ref: element.ref, frameId: element.frameId, fields });
+        updated.push({
+          ref: element.ref,
+          frameId: element.frameId,
+          ...(compact ? { text: element.text, role: element.role, context: element.context } : {}),
+          fields,
+        });
     }
   }
   for (const [key, element] of previous) {
-    if (!current.has(key)) disappeared.push(withoutRef(element));
+    if (!current.has(key)) disappeared.push(brief(withoutRef(element)));
   }
   const textDifference = (left: ScanObservation, right: ScanObservation) => {
     // Keep multiplicity: two identical notices in one frame are two observations.

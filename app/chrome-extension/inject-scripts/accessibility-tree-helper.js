@@ -672,6 +672,9 @@
     'main p',
     'article p',
     'section p',
+    'form p',
+    'dialog p',
+    '[role="dialog"] p',
     'main li',
     'article li',
   ].join(',');
@@ -861,9 +864,12 @@
         !/(?:^|[\s_-])item(?:\s|$)/i.test(row.getAttribute('class') || '')
       )
         continue;
-      const title = row.querySelector('h1,h2,h3,h4,[role="heading"],[class*="title" i]');
+      const title =
+        row.querySelector('h1,h2,h3,h4,[role="heading"],[class*="title" i]') ||
+        row.querySelector('th,[role="rowheader"],td,[role="cell"]');
       if (
         title &&
+        !title.contains(el) &&
         !title.closest('[aria-hidden="true"],input,textarea,select,' + EDITOR_SELECTOR) &&
         !title.querySelector('input,textarea,select,' + EDITOR_SELECTOR) &&
         isVisible(title)
@@ -875,14 +881,45 @@
     return '';
   }
 
-  function summarizeCompactElement(el, options = {}) {
-    const ref = getOrCreateRef(el);
+  function compactNames(el) {
     const label = inferSafeLabel(el);
     const visibleText =
       ['button', 'a', 'summary'].includes(el.tagName.toLowerCase()) && !includesEditorText(el)
         ? normalizeText(typeof el.innerText === 'string' ? el.innerText : el.textContent || '')
         : '';
-    const text = visibleText || label;
+    return { text: visibleText || label, label };
+  }
+
+  function controlMatcher(find) {
+    const fold = (value) => normalizeText(value).normalize('NFKC').toLowerCase();
+    const name = fold(find.name);
+    const role = fold(find.role);
+    const context = fold(find.context);
+    if ((!name && !role && !context) || (find.exact && !name))
+      throw new Error(
+        'INVALID_ARGUMENT: provide a name for --exact or a name, role or context for find',
+      );
+    return (el) => {
+      if (role && fold(inferRole(el)) !== role) return false;
+      if (name) {
+        const names = compactNames(el);
+        if (
+          ![
+            names.text,
+            names.label,
+            el.getAttribute('placeholder'),
+            el.getAttribute('aria-label'),
+          ].some((value) => (find.exact ? fold(value) === name : fold(value).includes(name)))
+        )
+          return false;
+      }
+      return !context || fold(itemContext(el)).includes(context);
+    };
+  }
+
+  function summarizeCompactElement(el, options = {}) {
+    const ref = getOrCreateRef(el);
+    const { text, label } = compactNames(el);
     return {
       ref,
       kind: options.inferred ? 'clickable' : compactElementKind(el),
@@ -954,7 +991,11 @@
       includeHidden: false,
       limit: Math.max(limit * 3, limit),
       rank(el) {
-        if (!el.matches(STATUS_SELECTOR)) return 1;
+        if (!el.matches(STATUS_SELECTOR)) {
+          if (el.matches('p') && (rank(el) === null || el.querySelector('input,textarea,select')))
+            return null;
+          return 1;
+        }
         if (!el.matches(LIVE_STATUS_SELECTOR) && !/(?:^|[-_])status(?:[-_]|$)/i.test(el.id))
           return el.matches(COMPACT_TEXT_SELECTOR) ? 1 : null;
         const position = rank(el);
@@ -985,10 +1026,14 @@
       )
         continue;
       const tag = el.tagName.toLowerCase();
-      const text = compactText(status ?? el.textContent, tag.startsWith('h') ? 140 : 220);
+      const text = compactText(
+        status ?? el.innerText ?? el.textContent,
+        tag.startsWith('h') ? 140 : 220,
+      );
       // Identical notices on two rows have different sources; keep both selectors.
       if (!text || (!status && seen.has(text))) continue;
-      if (!status && !tag.startsWith('h') && text.length < 30) continue;
+      if (!status && !tag.startsWith('h') && text.length < 30 && (tag !== 'p' || rank(el) === 3))
+        continue;
       seen.add(text);
       candidates.push({
         tag,
@@ -1004,6 +1049,55 @@
       totalMatches: result.totalMatches || blocks.length,
       truncated: result.truncated === true || candidates.length > limit,
     };
+  }
+
+  // Only advertise selectors that the document-based table reader can resolve.
+  function discoverTables(root, rank) {
+    if (root.tagName !== 'TABLE' && !root.querySelector('table')) return {};
+    const result = collectCssMatches('table', root, {
+      limit: 5,
+      rank(el) {
+        if (
+          el.getRootNode() !== document ||
+          el.parentElement?.closest('table') ||
+          el.closest(EDITOR_SELECTOR) ||
+          /^(presentation|none|grid|treegrid)$/i.test((el.getAttribute('role') || '').trim())
+        )
+          return null;
+        return rank(el);
+      },
+    });
+    if (result.error) throw new Error(result.error);
+    const tables = [];
+    for (const el of result.elements) {
+      const selector = generateSelector(el);
+      if (
+        selector.length > 2048 ||
+        document.querySelectorAll(selector).length !== 1 ||
+        document.querySelector(selector) !== el
+      )
+        continue;
+      const preview = (cell) =>
+        cell &&
+        isVisible(cell) &&
+        rank(cell) !== null &&
+        !includesEditorText(cell) &&
+        !cell.querySelector('input,textarea,select,table,[aria-hidden="true"]')
+          ? compactText(cell.innerText ?? cell.textContent, 60)
+          : '';
+      const label = compactText(el.getAttribute('aria-label'), 80) || preview(el.caption);
+      const headers = Array.from(el.querySelectorAll('th'))
+        .slice(0, 5)
+        .filter((cell) => cell.closest('table') === el)
+        .map(preview)
+        .filter(Boolean);
+      tables.push({
+        selector,
+        ...(label ? { label } : {}),
+        ...(headers.length ? { headers } : {}),
+      });
+    }
+    return { tables, tablesTruncated: result.truncated || tables.length < result.totalMatches };
   }
 
   // Compact scans spend their budget on what is currently on screen. Keep this
@@ -1121,25 +1215,37 @@
     }
 
     const discovery = createCompactDiscovery();
+    const matches = options.find && controlMatcher(options.find);
     const elementResult = collectCssMatches(COMPACT_ELEMENT_SELECTOR, root, {
       includeHidden: false,
       limit: maxElements,
-      ...discovery,
+      additionalMatch: discovery.additionalMatch,
+      rank(el) {
+        const priority = discovery.rank(el);
+        return priority !== null && matches && !matches(el) ? null : priority;
+      },
     });
-    const formResult = collectCssMatches(COMPACT_FORM_SELECTOR, root, {
-      includeHidden: false,
-      limit: 30,
-    });
-    const overlayResult = collectCssMatches(COMPACT_OVERLAY_SELECTOR, root, {
-      includeHidden: false,
-      limit: 30,
-    });
-    const iframeResult = includeIframes
-      ? collectCssMatches(COMPACT_IFRAME_SELECTOR, root, {
+    if (elementResult.error) throw new Error(elementResult.error);
+    const empty = { elements: [], totalMatches: 0, truncated: false };
+    const formResult = matches
+      ? empty
+      : collectCssMatches(COMPACT_FORM_SELECTOR, root, {
           includeHidden: false,
           limit: 30,
-        })
-      : { elements: [], totalMatches: 0, truncated: false };
+        });
+    const overlayResult = matches
+      ? empty
+      : collectCssMatches(COMPACT_OVERLAY_SELECTOR, root, {
+          includeHidden: false,
+          limit: 30,
+        });
+    const iframeResult =
+      includeIframes && !matches
+        ? collectCssMatches(COMPACT_IFRAME_SELECTOR, root, {
+            includeHidden: false,
+            limit: 30,
+          })
+        : empty;
 
     const elements = Array.isArray(elementResult.elements)
       ? elementResult.elements.map((el) =>
@@ -1179,6 +1285,7 @@
 
     return {
       ...(options.selector !== undefined ? { scope: { selector: options.selector } } : {}),
+      ...(matches ? { find: options.find } : discoverTables(root, discovery.rank)),
       title: document.title || '',
       url: location.href,
       readyState: document.readyState || 'unknown',
@@ -1923,6 +2030,7 @@
         try {
           const result = scanCompactPage({
             selector: request.selector,
+            find: request.find,
             maxElements: request.maxElements,
             maxTextBlocks: request.maxTextBlocks,
             includeTextBlocks: request.includeTextBlocks,

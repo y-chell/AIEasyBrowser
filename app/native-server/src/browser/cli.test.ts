@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { Command } from 'commander';
-import { BRIDGE_ENV } from '../constant';
+import { BRIDGE_ENV, BRIDGE_VERSION } from '../constant';
 import { BrowserCommandService } from './command-service';
 import type { NativeMessagingHost } from '../native-messaging-host';
 import {
@@ -52,6 +52,74 @@ async function parse(argv: string[]) {
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
+  test.each([BRIDGE_VERSION, '0.0.1'])(
+    'health surfaces CLI skew with bridge %s',
+    async (version) => {
+      fetchMock.mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            ok: true,
+            result: { bridge: { version }, extension: { version: BRIDGE_VERSION } },
+          }),
+        ),
+      );
+      await parse(['health']);
+      const result = JSON.parse(stdout.mock.calls[0][0] as string).result;
+      expect(result.cliVersion).toBe(BRIDGE_VERSION);
+      expect(Boolean(result.versionWarning)).toBe(version !== BRIDGE_VERSION);
+    },
+  );
+  test('uses a single filtered scan and logs find without recording its inputs', async () => {
+    const requestId = randomUUID();
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, requestId, result: { truncated: true } })),
+    );
+    expect(
+      await parse([
+        'find',
+        'Edit',
+        '--role',
+        'button',
+        '--context',
+        'PrivateRow',
+        '--exact',
+        '--frame',
+        '5',
+        '--selector',
+        'main',
+      ]),
+    ).toMatchObject({
+      command: 'scan',
+      find: { name: 'Edit', role: 'button', context: 'PrivateRow', exact: true },
+      frameId: 5,
+      selector: 'main',
+      limit: 8,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const record = readUsage().records.find((row) => row.requestId === requestId);
+    expect(record).toMatchObject({ tool: 'find', truncated: true });
+    expect(JSON.stringify(record)).not.toContain('PrivateRow');
+  });
+  test('records change-only truncation and check without requesting a second scan', async () => {
+    const requestId = randomUUID();
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ ok: true, requestId, result: { observation: { truncated: true } } }),
+      ),
+    );
+    expect(await parse(['click', 'ref', '--changes', '--expect-text', 'Saved'])).toMatchObject({
+      command: 'act',
+      changesOnly: true,
+      scan: true,
+      expect: { kind: 'text', text: 'Saved' },
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readUsage().records.find((row) => row.requestId === requestId)).toMatchObject({
+      tool: 'click',
+      truncated: true,
+      checkRequested: true,
+    });
+  });
   test.each([true, false])(
     'open forwards readiness options in one request and records scan truncation: %s',
     async (truncated) => {
@@ -417,6 +485,18 @@ describe('browser CLI grammar and HTTP transport', () => {
   });
   test.each([
     [['tabs', '--match', 'github'], { command: 'tabs', match: 'github' }],
+    [
+      ['open', 'https://fixture.test/', '--expect-text', 'Ready', '--find', 'Save'],
+      { command: 'open', expect: { kind: 'text', text: 'Ready' }, find: { name: 'Save' } },
+    ],
+    [
+      ['call', 'chrome_get_web_content', '--expect-text', 'Ready'],
+      { command: 'call', expect: { kind: 'text', text: 'Ready' } },
+    ],
+    [
+      ['find', '--role', 'textbox', '--limit', '3'],
+      { command: 'scan', find: { role: 'textbox' }, limit: 3 },
+    ],
     [['use', '7', '--focus'], { command: 'use', tabId: 7, focus: true }],
     [
       ['open', 'https://fixture.test/', '--background'],
@@ -464,6 +544,9 @@ describe('browser CLI grammar and HTTP transport', () => {
   });
   test.each([
     ['scan', '--limit', '1.5'],
+    ['find', 'Edit', '--limit', '0'],
+    ['open', 'https://fixture.test/', '--expect-text', '  '],
+    ['click', 'r', '--expect-text', 'Ready', '--expect', '{}'],
     ['act', '{bad}'],
     ['session', '--list', '--forget'],
     ['use', '-7'],

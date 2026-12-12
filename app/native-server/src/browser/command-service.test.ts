@@ -148,6 +148,238 @@ async function selectedScan(session = 'task') {
   return (scanned.result as any).elements[0].ref as string;
 }
 
+describe('agent discovery and result projections', () => {
+  const find = { name: 'Search', role: 'textbox', exact: true };
+  test.each([
+    {},
+    { name: '  ' },
+    { role: 'button', exact: true },
+    { context: 'x'.repeat(81) },
+    { name: 'x', unknown: true },
+  ])('rejects malformed find %j before dispatch', async (filter) => {
+    expect(await run({ command: 'scan', find: filter })).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT' },
+      actionStatus: 'not_started',
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  test('open needs explicit readiness for find, then checks and filters in one scan', async () => {
+    const open = { command: 'open', url: 'https://fixture.test/', find };
+    expect(await run(open)).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT' },
+      actionStatus: 'not_started',
+    });
+    expect(send).not.toHaveBeenCalled();
+    send.mockImplementation(async (p) =>
+      p.name === 'chrome_scan_compact'
+        ? success({ ...scanFixture(20), find: p.args.find })
+        : defaultReply(p),
+    );
+    expect(await run({ ...open, expect: { kind: 'text', text: 'Ready' } })).toMatchObject({
+      ok: true,
+      result: { page: { match: { status: 'unique', matchedAtLeast: 1, filter: find } } },
+    });
+    expect(send.mock.calls.map(([p]) => p.name)).toEqual([
+      'chrome_navigate',
+      'chrome_wait_for',
+      'chrome_scan_compact',
+    ]);
+  });
+  test('does not mint refs if the extension ignored a find filter', async () => {
+    const ref = await selectedScan();
+    expect(await run({ command: 'scan', find })).toMatchObject({ error: { code: 'INVALID_SCAN' } });
+    expect(await run({ command: 'act', actions: [{ op: 'click', ref }] })).toMatchObject({
+      actionStatus: 'not_started',
+      error: { code: 'STALE_REF', details: { recovery: { tabId: 7, next: { command: 'scan' } } } },
+    });
+  });
+  test('one displayed match is not unique across frames or incomplete searches', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    fixture.frames.push(scanFixture(7, 'child', 5).frames[0]);
+    send.mockImplementation(async () => success({ ...fixture, find }));
+    const lookup = () => run({ command: 'scan', find, limit: 1 });
+    expect(await lookup()).toMatchObject({
+      result: {
+        truncated: true,
+        match: { status: 'multiple', matchedAtLeast: 2 },
+        scanHints: [{ nextScan: { find, frameId: 5 } }],
+      },
+    });
+    fixture.frames.pop();
+    fixture.frames[0].truncated = { elements: true };
+    expect(await lookup()).toMatchObject({ result: { match: { status: 'incomplete' } } });
+    fixture.frames[0].truncated = {};
+    fixture.errors.push('frame 5 unavailable');
+    expect(await lookup()).toMatchObject({ result: { match: { status: 'incomplete' } } });
+    fixture.frames[0].elements = [];
+    fixture.errors = [];
+    expect(await lookup()).toMatchObject({
+      result: { match: { status: 'none', matchedAtLeast: 0 }, elements: [] },
+    });
+  });
+  test('changes retain fresh, actionable refs, no page echo, and scoped postconditions', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture(7, 'child', 5);
+    send.mockImplementation(async (p) =>
+      p.name === 'chrome_scan_compact'
+        ? success({ ...fixture, find: p.args.find })
+        : defaultReply(p),
+    );
+    const before = (await run({ command: 'scan', find, frameId: 5 })).result as any;
+    fixture.frames[0].elements[0].attrs.hasValue = true;
+    fixture.frames[0].textBlocks = [{ tag: 'p', text: 'Saved' }];
+    send.mockClear();
+    const actions = [{ op: 'fill', ref: before.elements[0].ref, value: 'private' }];
+    expect(await run({ command: 'act', changesOnly: true, scan: false, actions })).toMatchObject({
+      error: { code: 'INVALID_ARGUMENT' },
+      actionStatus: 'not_started',
+    });
+    expect(send).not.toHaveBeenCalled();
+    const r = await run({
+      command: 'act',
+      changesOnly: true,
+      actions,
+      expect: { kind: 'text', text: 'Saved' },
+    });
+    expect(r).toMatchObject({
+      ok: true,
+      result: {
+        completed: 1,
+        expectation: { passed: true },
+        observation: { truncated: false, match: { filter: find } },
+        changes: { text: { appeared: { samples: [{ text: 'Saved' }] } } },
+      },
+    });
+    expect(r.result).not.toHaveProperty('page');
+    expect(JSON.stringify(r)).not.toContain('private');
+    expect(send.mock.calls.map(([p]) => p.name)).toEqual([
+      'chrome_fill_or_select',
+      'chrome_assert',
+      'chrome_scan_compact',
+    ]);
+    expect(send.mock.calls[0][0]).toMatchObject({
+      context: { documentId: 'child' },
+      args: { frameId: 5, ref: 'ref_1' },
+    });
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({ frameId: 5, find });
+    const sample = (r.result as any).changes.elements.updated.samples[0];
+    expect(sample).toMatchObject({ text: 'Search', fields: { hasValue: { after: true } } });
+    expect((await run({ command: 'act', actions })).error?.code).toBe('STALE_REF');
+    expect((await run({ command: 'act', actions: [{ op: 'click', ref: sample.ref }] })).ok).toBe(
+      true,
+    );
+    await run({ command: 'use', tabId: 8 });
+    await run({ command: 'wait', condition: { kind: 'text', text: 'Ready' } });
+    expect(send.mock.calls.at(-1)?.[0].args).not.toHaveProperty('find');
+  });
+  test('compact select removes choice arrays but preserves actual selection and incomplete evidence', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    const choice = (value: string) => ({ label: value, value });
+    const attrs = fixture.frames[0].elements[0].attrs;
+    Object.assign(attrs, {
+      options: [choice('Old'), choice('New')],
+      selectedOption: choice('Old'),
+    });
+    send.mockImplementation(async (p) =>
+      p.name === 'chrome_scan_compact' ? success(fixture) : defaultReply(p),
+    );
+    const ref = ((await run({ command: 'scan' })).result as any).elements[0].ref;
+    Object.assign(attrs, {
+      options: [choice('OtherChoice'), choice('New')],
+      selectedOption: choice('New'),
+    });
+    fixture.frames[0].elements.push({ ...fixture.frames[0].elements[0], ref: 'ref_2' });
+    fixture.frames[0].truncated = { elements: true };
+    const result = (
+      await run({
+        command: 'act',
+        changesOnly: true,
+        actions: [{ op: 'select', ref, value: 'New' }],
+      })
+    ).result;
+    expect(result).toMatchObject({
+      observation: { truncated: true },
+      changes: {
+        partial: true,
+        elements: {
+          appeared: { samples: [{ optionsOmitted: true }] },
+          updated: {
+            samples: [
+              {
+                fields: {
+                  options: { valuesOmitted: true },
+                  selectedOption: { after: choice('New') },
+                },
+              },
+            ],
+          },
+        },
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('OtherChoice');
+  });
+  test('bounded table previews preserve frame IDs and cannot introduce actionable refs', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    const frame = scanFixture(7, 'child', 5).frames[0];
+    const tables = Array.from({ length: 3 }, (_, i) => ({
+      selector: `#orders-${i}`,
+      label: 'Orders',
+      headers: ['Amount'],
+      ref: 'unsafe',
+    }));
+    Object.assign(fixture.frames[0], { tables });
+    fixture.frames.push(Object.assign(frame, { tables }));
+    send.mockResolvedValueOnce(success(fixture));
+    const page = (await run({ command: 'scan' })).result as any;
+    expect(page.tables).toHaveLength(5);
+    expect(page.tables[3]).toEqual({
+      frameId: 5,
+      selector: '#orders-0',
+      label: 'Orders',
+      headers: ['Amount'],
+    });
+    expect(page.tablesTruncated).toBe(true);
+    expect(page.truncated).toBe(true);
+  });
+  test('invalid action suggests op; failed verification suggests observation, not a replay', async () => {
+    const ref = await selectedScan();
+    expect(await run({ command: 'act', actions: [{ type: 'click', ref }] })).toMatchObject({
+      error: { message: expect.stringContaining('"op":"click"') },
+      actionStatus: 'not_started',
+    });
+    send.mockImplementation(async (p) =>
+      p.name === 'chrome_assert'
+        ? success({ success: false, code: 'TIMEOUT', error: 'not observed' })
+        : defaultReply(p),
+    );
+    expect(
+      await run({
+        command: 'act',
+        changesOnly: true,
+        actions: [{ op: 'click', ref }],
+        expect: { kind: 'text', text: 'Done' },
+      }),
+    ).toMatchObject({
+      phase: 'expect',
+      completed: 1,
+      actionStatus: 'completed',
+      error: { details: { recovery: { doNotReplay: true, next: { command: 'scan' } } } },
+    });
+    expect(send.mock.calls.filter(([p]) => p.name === 'chrome_click_element')).toHaveLength(1);
+    expect(
+      await run({
+        command: 'call',
+        tool: 'chrome_get_web_content',
+        args: { tabId: 8 },
+        expect: { kind: 'text', text: 'Done' },
+      }),
+    ).toMatchObject({ error: { details: { recovery: { next: { command: 'use', tabId: 8 } } } } });
+  });
+});
+
 describe('bounded scan feedback', () => {
   test.each([1, -1])(
     'reports a changed selected index %s even when hasValue is unchanged',

@@ -140,6 +140,29 @@ function elementGeometry(rect: {
 }
 
 describe('targeted browser pixel capture', () => {
+  test.each([
+    'chrome://extensions/?id=fixture',
+    'chrome://settings/',
+    'edge://settings/',
+    'https://chrome.google.com/webstore/category/extensions',
+    'https://microsoftedge.microsoft.com/addons',
+  ])('attempts CDP screenshot capture without URL filtering: %s', async (url) => {
+    vi.mocked(chrome.tabs.get).mockResolvedValue({
+      id: 7,
+      windowId: 9,
+      url,
+    } as chrome.tabs.Tab);
+
+    const result = await capture({ background: true });
+
+    expect(result.isError).toBe(false);
+    expect(
+      vi
+        .mocked(cdpSessionManager.sendCommand)
+        .mock.calls.some(([, method]) => method === 'Page.captureScreenshot'),
+    ).toBe(true);
+  });
+
   test('includes the scrollbar strip in an unclipped viewport transform', async () => {
     const original = vi.mocked(cdpSessionManager.sendCommand).getMockImplementation()!;
     vi.mocked(cdpSessionManager.sendCommand).mockImplementation(async (tab, method, params) =>

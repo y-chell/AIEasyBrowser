@@ -235,6 +235,107 @@ function ids(result: any): string[] {
 }
 
 describe('compact scan discovery before truncation', () => {
+  test('find filters before the budget, including labels in closed roots, without matching values', () => {
+    const p = fixture();
+    for (let i = 0; i < 220; i++) p.document.body.append(p.element('button', `noise-${i}`));
+    const host = p.element('div', 'host');
+    const target = p.element('button', 'visible');
+    target.attrs['aria-label'] = 'Edit   Order';
+    const other = p.element('button', 'Edit order history');
+    const hidden = p.element('button', 'Edit order');
+    hidden.style.display = 'none';
+    const field = p.element('input', 'private');
+    field.value = 'Edit order';
+    p.shadow(host, target, other, hidden, field);
+    host.closedRoot = host.shadowRoot;
+    host.shadowRoot = null;
+    p.document.body.append(host);
+    const search = (find: object) => p.request({ action: 'scanCompact', find, maxElements: 1 });
+    const filter = { name: 'edit ORDER', role: 'BUTTON', exact: true };
+    const found = search(filter);
+    expect(found.find).toEqual(filter);
+    expect(ids(found)).toEqual(['visible']);
+    expect(found.truncated.elements).toBe(false);
+    expect(found.elements[0]).toMatchObject({ text: 'visible', label: 'Edit Order' });
+    expect(search({ name: 'Edit order' })).toMatchObject({
+      counts: { elements: 2 },
+      truncated: { elements: true },
+    });
+    expect(ids(search({ role: 'textbox', name: 'edit order' }))).toEqual([]);
+    expect(ids(search({ role: 'textbox' }))).toEqual(['private']);
+    expect(ids(search({ name: 'visible' }))).toEqual(['visible']);
+    expect(p.request({ action: 'scanCompact', find: { exact: true } }, false).error).toContain(
+      'INVALID_ARGUMENT',
+    );
+  });
+  test('context disambiguates repeated row actions without reading editable cells', () => {
+    const p = fixture();
+    for (const person of ['Alex', 'Sam', 'Private']) {
+      const heading = p.element('th', person);
+      if (person === 'Private') heading.attrs.contenteditable = 'true';
+      const button = p.element('button', `edit-${person}`);
+      button.textContent = 'Edit';
+      p.document.body.append(
+        p.element('tr', `row-${person}`).append(heading, p.element('td', 'cell').append(button)),
+      );
+    }
+    const search = (context: string) =>
+      p.request({ action: 'scanCompact', find: { name: 'Edit', context } });
+    expect(ids(search('ale'))).toEqual(['edit-Alex']);
+    expect(ids(search('PRIVATE'))).toEqual([]);
+  });
+  test('discovers bounded data table selectors, not layout, nested, hidden or shadow tables', () => {
+    const p = fixture();
+    const data = p.element('table', 'orders');
+    const header = p.element('th', 'Amount');
+    const hidden = p.element('th', 'Hidden');
+    hidden.attrs['aria-hidden'] = 'true';
+    data.append(
+      header,
+      hidden,
+      p.element('th', 'Form').append(p.element('input', 'field')),
+      p.element('table', 'nested'),
+    );
+    data.attrs['aria-label'] = 'Orders';
+    const layout = p.element('table', 'layout');
+    layout.attrs.role = 'presentation';
+    const mirror = p.element('table', 'mirror');
+    mirror.style.display = 'none';
+    const host = p.element('div', 'host');
+    p.shadow(host, p.element('table', 'shadow'));
+    p.document.body.append(data, layout, mirror, host);
+    expect(p.scan()).toMatchObject({
+      tables: [{ selector: '#orders', label: 'Orders', headers: ['Amount'] }],
+      tablesTruncated: false,
+    });
+    for (let i = 0; i < 5; i++) p.document.body.append(p.element('table', `extra-${i}`));
+    const many = p.scan();
+    expect(many.tables).toHaveLength(5);
+    expect(many.tablesTruncated).toBe(true);
+    expect(p.request({ action: 'scanCompact', find: { role: 'button' } })).not.toHaveProperty(
+      'tables',
+    );
+  });
+  test('keeps short visible feedback as ordinary text, not an inferred status or field value', () => {
+    const p = fixture();
+    const main = p.element('main', 'main');
+    main.append(
+      p.element('p', 'Saved'),
+      p.element('p', 'Added: ABCDEF12345678901 Form'),
+      p.element('p', 'Added: ABCDEF123456789012 Form'),
+      p.element('p', 'Offscreen', { top: 5000 }),
+      p.element('p', 'Secret').append(p.element('textarea', 'editor')),
+    );
+    p.document.body.append(main);
+    const result = p.request({ action: 'scanCompact' });
+    expect(result.textBlocks.map((b: any) => b.text)).toEqual([
+      'Saved',
+      'Added: ABCDEF12345678901 Form',
+      'Added: ABCDEF123456789012 Form',
+    ]);
+    expect(result.textBlocks[0]).not.toHaveProperty('kind');
+    expect(p.request({ action: 'scanCompact', maxTextBlocks: 2 }).truncated.textBlocks).toBe(true);
+  });
   test('does not traverse browser-native input internals as page content', () => {
     const p = fixture();
     const input = p.element('input', 'password');
@@ -504,7 +605,7 @@ describe('compact scan discovery before truncation', () => {
     for (let i = 0; i < 2; i++) main.append(p.element('h2', `heading-${i}`));
     const duplicate = p.element('h2', 'duplicate');
     duplicate.textContent = 'heading-1';
-    main.append(duplicate, p.element('p', 'short'));
+    main.append(duplicate, p.element('p', 'short', { top: 5000 }));
     p.document.body.append(main);
     const result = p.request({ action: 'scanCompact', maxTextBlocks: 2 });
     expect(result.textBlocks.map((block: any) => block.text)).toEqual(['heading-0', 'heading-1']);

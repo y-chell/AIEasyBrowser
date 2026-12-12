@@ -1643,12 +1643,16 @@ class ComputerTool extends BaseBrowserToolExecutor {
         }
       }
       case 'screenshot': {
-        // Reuse existing screenshot tool; it already supports base64 save option
-        const result = await screenshotTool.execute({
-          name: 'computer',
-          storeBase64: true,
-          fullPage: false,
-        });
+        const result = await screenshotTool.execute(
+          {
+            name: 'computer',
+            tabId: tab.id,
+            background: true,
+            storeBase64: true,
+            fullPage: false,
+          },
+          executionContext,
+        );
         return result;
       }
       default:

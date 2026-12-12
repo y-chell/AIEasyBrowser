@@ -15,6 +15,7 @@ interface ScanCompactParams {
   windowId?: number;
   frameId?: number;
   selector?: string;
+  find?: { name?: string; role?: string; context?: string; exact?: boolean };
   maxElements?: number;
   maxTextBlocks?: number;
   includeTextBlocks?: boolean;
@@ -30,6 +31,9 @@ interface FrameDescriptor {
 
 interface ScanCompactResponse {
   success: boolean;
+  find?: ScanCompactParams['find'];
+  tables?: unknown[];
+  tablesTruncated?: boolean;
   scope?: { selector?: string };
   error?: string;
   title?: string;
@@ -180,6 +184,7 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
               includeTextBlocks,
               includeIframes,
               includeCoordinates,
+              ...(args.find ? { find: args.find } : {}),
               ...(selector ? { selector } : {}),
             },
             frame.frameId,
@@ -193,6 +198,17 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
           }
           if (selector && response.scope?.selector !== selector) {
             throw new Error('INVALID_SCAN: page helper did not confirm the requested scope');
+          }
+          if (
+            args.find &&
+            (!response.find ||
+              (['name', 'role', 'context', 'exact'] as const).some(
+                (key) => response.find?.[key] !== args.find?.[key],
+              ))
+          ) {
+            throw new Error(
+              'INVALID_SCAN: page helper did not confirm find; reload the extension and page',
+            );
           }
 
           const refMap = Array.isArray(response.refMap)
@@ -214,6 +230,9 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
             viewport: response.viewport || null,
             counts: response.counts || {},
             elements: response.elements || [],
+            ...(response.tables
+              ? { tables: response.tables, tablesTruncated: response.tablesTruncated }
+              : {}),
             forms: response.forms || [],
             overlays: response.overlays || [],
             iframes: response.iframes || [],
@@ -242,6 +261,7 @@ class ScanCompactTool extends BaseBrowserToolExecutor {
         title: topFrame.title || tab.title || '',
         url: topFrame.url || tab.url || '',
         ...(selector ? { scope: { selector, frameId: requestedFrameId } } : {}),
+        ...(args.find ? { find: args.find } : {}),
         viewport: topFrame.viewport || null,
         frameCount: frameIds.length,
         framesScanned: scannedFrames.length,

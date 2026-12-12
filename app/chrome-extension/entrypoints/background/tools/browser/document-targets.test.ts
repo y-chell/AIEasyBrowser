@@ -52,6 +52,34 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('document-targeted Chrome APIs', () => {
+  test('passes find to the requested document and rejects unfiltered helper output', async () => {
+    const find = { name: 'Save', role: 'button', exact: true };
+    const args = { tabId: 7, frameId: 5, find };
+    const strict = { strictTarget: true };
+    expect(await scanCompactTool.execute(args, strict)).toMatchObject({
+      isError: true,
+      structuredContent: { code: 'INVALID_SCAN' },
+    });
+    vi.mocked(chrome.tabs.sendMessage).mockResolvedValue({ success: true, find, elements: [] });
+    expect((await scanCompactTool.execute(args, strict)).structuredContent).toMatchObject({
+      find,
+      frames: [{ frameId: 5, documentId: 'iframe-doc' }],
+    });
+    expect(chrome.tabs.sendMessage).toHaveBeenCalledWith(7, expect.objectContaining({ find }), {
+      documentId: 'iframe-doc',
+    });
+  });
+  test('forwards table discovery limits per frame', async () => {
+    vi.mocked(chrome.tabs.sendMessage).mockResolvedValue({
+      success: true,
+      tables: [{ selector: '#orders' }],
+      tablesTruncated: true,
+    });
+    const result = await scanCompactTool.execute({ tabId: 7, frameId: 0 }, { strictTarget: true });
+    expect(result.structuredContent).toMatchObject({
+      frames: [{ tables: [{ selector: '#orders' }], tablesTruncated: true }],
+    });
+  });
   test.each([undefined, 5])(
     'scoped scans target exactly frame %s and report the scope',
     async (frameId) => {

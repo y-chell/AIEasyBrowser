@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { computerTool } from './computer';
 import { clickTool } from './interaction';
+import { screenshotTool } from './screenshot';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import { screenshotContextManager } from '@/utils/screenshot-context';
 
@@ -38,6 +39,33 @@ afterEach(() => {
 });
 
 describe('computer coordinate input', () => {
+  test.each([
+    'https://fixture.test/',
+    'chrome://extensions/?id=fixture',
+    'chrome://settings/',
+    'edge://settings/',
+    'https://chrome.google.com/webstore/category/extensions',
+    'https://microsoftedge.microsoft.com/addons',
+  ])('routes screenshots for %s through CDP on the requested tab', async (url) => {
+    vi.mocked(chrome.tabs.get).mockResolvedValue({
+      id: 7,
+      windowId: 1,
+      url,
+    } as chrome.tabs.Tab);
+
+    await computerTool.execute({ tabId: 7, action: 'screenshot' });
+
+    expect(screenshotTool.execute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tabId: 7,
+        background: true,
+        storeBase64: true,
+        fullPage: false,
+      }),
+      undefined,
+    );
+  });
+
   test.each([
     'left_click',
     'double_click',

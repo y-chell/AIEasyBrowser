@@ -6,6 +6,7 @@ const {
   runCli,
   assertOk,
   assertFailure,
+  findRef,
   jsValue,
   createFixtureServer,
   cleanupTargets,
@@ -41,6 +42,36 @@ async function runScanFeedback() {
         String(hint.nextScan.limit),
       ]);
       assert(larger.elements.length > small.elements.length);
+
+      const matching = ok(['find', 'Version', '--role', 'combobox', '--exact']);
+      assert.equal(matching.result.match.status, 'unique');
+      assert.equal(matching.result.elements.length, 1);
+      const selectedVersion = ok([
+        'select',
+        findRef(matching.result.elements, 'native-choice'),
+        'next',
+        '--changes',
+        '--expect',
+        JSON.stringify({ kind: 'javascript', predicate: 'window.nativeModel === "next"' }),
+      ]);
+      assert.equal(selectedVersion.result.expectation.passed, true);
+      assert.equal(selectedVersion.result.page, undefined);
+      const changedVersion = selectedVersion.result.changes.elements.updated.samples[0];
+      assert.equal(changedVersion.fields.selectedOption.after.value, 'next');
+      assert.equal(changedVersion.fields.options.valuesOmitted, true);
+      ok(['select', changedVersion.ref, 'old', '--no-scan']);
+      const ambiguous = ok(['find', 'Do', '--limit', '1']).result;
+      assert.equal(ambiguous.match.status, 'multiple');
+      assert.equal(ambiguous.truncated, true);
+      const absent = ok(['find', 'No such control']).result;
+      assert.equal(absent.match.status, 'none');
+      const expired = assertFailure(
+        runCli(name, ['click', ambiguous.elements[0].ref]),
+        'expired find ref',
+      );
+      assert.equal(expired.error.code, 'STALE_REF');
+      assert.equal(expired.error.details.recovery.next.command, 'scan');
+      assert.equal(expired.actionStatus, 'not_started');
 
       js(
         'document.querySelector("#button-0").onclick = () => { counts[0]++; document.querySelector("#button-0").textContent = "Saved"; document.querySelector("#selected").textContent = "Saved successfully"; }; return true',
@@ -211,8 +242,46 @@ async function runScanFeedback() {
       );
       assert.equal(rejected.actionStatus, 'not_started');
       assert.equal(js('return counts[0]'), 1);
+      const form = ok([
+        'open',
+        fixture.origin + '/?tag=Form',
+        '--background',
+        '--expect-text',
+        'Waiting',
+      ]).result;
+      tabs.push(form.tabId);
+      const saved = ok([
+        'act',
+        JSON.stringify([
+          { op: 'fill', ref: findRef(form.page.elements, 'entry'), value: 'Orchid17' },
+          { op: 'click', ref: findRef(form.page.elements, 'add') },
+        ]),
+        '--expect-text',
+        'Added: Orchid17',
+        '--changes',
+      ]).result;
+      assert(
+        saved.changes.text.appeared.samples.some((item) => item.text === 'Added: Orchid17 Form'),
+      );
+      const tables = ok([
+        'open',
+        fixture.origin + '/tables',
+        '--background',
+        '--expect',
+        JSON.stringify({ kind: 'element', selector: 'table' }),
+      ]).result;
+      tabs.push(tables.tabId);
+      assert.equal(tables.page.tablesTruncated, true);
+      const orders = tables.page.tables.find((t) => t.headers?.includes('Amount'));
+      assert(orders);
+      const data = ok(['table', orders.selector, '--frame', String(orders.frameId)]).result;
+      assert.equal(data.rows[0].c1, '001');
       return {
         ok: true,
+        findBytes: Buffer.byteLength(JSON.stringify(matching)),
+        selectionChangeBytes: Buffer.byteLength(JSON.stringify(selectedVersion)),
+        shortFeedback: true,
+        discoveredTable: true,
         changes: true,
         freshRefs: true,
         scopedNoChange: true,

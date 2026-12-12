@@ -235,6 +235,19 @@ const RAW_TOOL_SCHEMAS: BrowserToolDefinition[] = [
           description:
             'Unique CSS container in the selected frame document. Scan only its subtree (including the container and open/closed shadow descendants); does not scan child frame documents. Missing, invalid or ambiguous selectors fail.',
         },
+        find: {
+          type: 'object',
+          description:
+            'Filter controls before limiting results. Combine name, exact ARIA role and nearby context. Names and context are case-insensitive substrings; exact matches the whole name.',
+          properties: {
+            name: { type: 'string', minLength: 1, maxLength: 160, pattern: '\\S' },
+            role: { type: 'string', minLength: 1, maxLength: 64, pattern: '\\S' },
+            context: { type: 'string', minLength: 1, maxLength: 80, pattern: '\\S' },
+            exact: { type: 'boolean' },
+          },
+          minProperties: 1,
+          additionalProperties: false,
+        },
         maxElements: {
           type: 'number',
           description:

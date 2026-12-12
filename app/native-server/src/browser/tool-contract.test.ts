@@ -253,6 +253,10 @@ const INVALID_ARGS: Array<[string, Record<string, unknown>, string]> = [
   ['chrome_scan_compact', { maxElements: NaN }, 'args/maxElements'],
   ['chrome_scan_compact', { maxElements: Infinity }, 'args/maxElements'],
   ['chrome_scan_compact', { maxElements: -Infinity }, 'args/maxElements'],
+  ['chrome_scan_compact', { find: {} }, 'args/find'],
+  ['chrome_scan_compact', { find: { name: '   ' } }, 'args/find/name'],
+  ['chrome_scan_compact', { find: { context: 'a'.repeat(81) } }, 'args/find/context'],
+  ['chrome_scan_compact', { find: { extra: true } }, 'args/find/extra'],
 ];
 
 function expectDeclaredObjectsClosed(value: unknown) {
@@ -282,17 +286,19 @@ describe('direct browser capability contracts', () => {
     };
     for (const tool of TOOL_SCHEMAS) visit(tool.inputSchema);
     expect(counts).toEqual({
-      type: 637,
-      properties: 65,
+      type: 642,
+      properties: 66,
       required: 60,
-      additionalProperties: 66,
-      description: 529,
+      additionalProperties: 67,
+      description: 530,
       enum: 55,
       oneOf: 5,
       items: 12,
-      maxLength: 2,
+      maxLength: 5,
       maximum: 3,
-      minLength: 3,
+      minLength: 6,
+      minProperties: 1,
+      pattern: 3,
       minimum: 6,
       maxItems: 1,
     });
@@ -478,6 +484,7 @@ describe('direct browser capability contracts', () => {
       ['chrome_close_tabs', { tabIds: [] }],
       ['chrome_cdp_batch', { commands: [] }],
       ['chrome_scan_compact', { maxElements: 0, maxTextBlocks: -1 }],
+      ['chrome_scan_compact', { find: { name: 'Save', role: 'button', exact: true } }],
       ['chrome_scan_compact', { maxElements: 200.5, frameId: Number.MAX_SAFE_INTEGER }],
       ['chrome_screenshot', { quality: 0.3 }],
       ['chrome_screenshot', { quality: 0.95 }],

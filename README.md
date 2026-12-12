@@ -160,11 +160,33 @@ Update the links after moving the repository. See the [Codex docs](https://devel
 aieasybrowser health
 aieasybrowser --session demo tabs --match github
 aieasybrowser --session demo use 123
-aieasybrowser --session demo scan
-aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Results"}'
+aieasybrowser --session demo find "Search" --role button --exact
+aieasybrowser --session demo click <ref> --expect-text "Results" --changes
 ```
 
 Replace the tab ID and ref with the values the previous step returned. `--session` names the task: keep the same name for one task and it remembers the selected tab and the latest scan. Each command prints one JSON object; check `ok`. Advanced tools such as screenshots, network capture, and breakpoints are found with `tools`, described with `describe`, and run with `call`.
+
+### Find a target and verify its effect
+
+Use `find` for a known control without guessing CSS. For several different controls, use one `scan` and pass refs from that same result to `act`. Every `find` or `scan` replaces earlier refs.
+
+```sh
+aieasybrowser --session demo find Edit --role button --context Alex --exact
+aieasybrowser --session demo find --role combobox --limit 5
+aieasybrowser --session demo open 'https://example.org/settings' --expect-text Settings --find Version
+aieasybrowser --session demo scan --selector 'main'
+aieasybrowser --session demo act '[{"op":"fill","ref":"<field>","value":"Example"},{"op":"click","ref":"<save>"}]' --expect-text Saved --changes
+```
+
+`find [name]` filters controls **before** applying the element limit. Name matches displayed text, labels or placeholders by substring (`--exact` for a whole name). `--role` matches a whole role. `--context` matches part of a nearby field label, item heading or first row header/cell. Filters are combined, ignoring case, character width and repeated whitespace. Input values are not searched. Give at least a name, role or context. The default searches readable frames, returning up to 8 controls (`--limit 1..200`) and 3 text blocks. Use `--frame` or `--selector` to narrow it. `open --find <name>` requires a readiness check and uses the top-frame `open` budgets.
+
+Check `match.status`: `none`, `unique`, `multiple` or `incomplete` within the observed scope. `matchedAtLeast` is a lower bound. One returned item does not prove uniqueness; a text limit does not by itself make control discovery incomplete. `ok:true` means the lookup ran, not that it matched. Nothing is clicked. Action and wait rescans keep the filter: a renamed control may stop matching. Use plain `scan` to see a new dialog, other controls or tables. `use` and `open` reset the scan scope and budgets.
+
+`--expect-text` is shorthand for `--expect '{"kind":"text","text":"..."}'`; choose one. Avoid text already present before acting; use a read-only check specific to the target for row or account state. Actions return the full scan and changes by default. `--changes` still rescans but returns `observation` (snapshot, scope, truncation, errors), `changes` and requested checks or screenshots without the page or repeated choice arrays. Appeared and updated samples carry fresh refs. Use `--no-scan` instead for confirmation alone, with no new refs. On stale refs and failed postconditions, inspect `error.details.recovery` for the target and next observation. Never repeat input when `doNotReplay:true`.
+
+`scan` includes short on-screen paragraphs in main content, forms and dialogs without treating them as proof of success. `tables` offers up to five visible native table candidates with selectors, frame IDs and available labels or headers. `tablesTruncated` indicates omitted candidates or incomplete traversal. Read one with `table` and check its layout and coverage. After upgrades, compare `cliVersion`, `bridge.version` and `extension.version` in `health`. A `versionWarning` means to load matching builds and reload the extension (clears sessions).
+
+### Opening and observing a page
 
 When the destination's readiness condition is known, open, wait and scan in one command:
 

@@ -16,6 +16,7 @@ const operations = new Set([
   'use',
   'open',
   'scan',
+  'find',
   'table',
   'view',
   'act',
@@ -133,7 +134,7 @@ export function recordUsage(
     payload.command === 'scan'
       ? result
       : payload.command === 'act' || payload.command === 'wait' || payload.command === 'open'
-        ? object(result.page)
+        ? object(result.page ?? result.observation)
         : {};
   const phase = usageRecordSchema.shape.phase.safeParse(response.phase);
   const actionStatus =

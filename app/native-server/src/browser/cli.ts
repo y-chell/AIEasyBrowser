@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { randomUUID } from 'node:crypto';
-import { getBridgeBaseUrl, getBridgeAuthHeaders } from '../constant';
+import { BRIDGE_VERSION, getBridgeBaseUrl, getBridgeAuthHeaders } from '../constant';
 import { BrowserCommandError, browserFailure, type BrowserCommandResponse } from './protocol';
 import { recordUsage, usageScope, usageSourceSchema, uuidSchema } from './usage';
 import {
@@ -21,6 +21,8 @@ export const BROWSER_COMMAND_NAMES = new Set([
   'use',
   'open',
   'scan',
+  'find',
+  'table',
   'view',
   'act',
   'click',
@@ -332,6 +334,25 @@ export function registerBrowserCommands(program: Command): void {
         controller.signal,
       );
       const requestId = response.requestId ?? randomUUID();
+      if (payload.command === 'health' && response.ok) {
+        const health = response.result as {
+          bridge?: { version?: string };
+          extension?: { version?: string };
+        };
+        const mismatch = [health?.bridge?.version, health?.extension?.version].some(
+          (version) => version && version !== BRIDGE_VERSION,
+        );
+        response.result = {
+          ...health,
+          cliVersion: BRIDGE_VERSION,
+          ...(mismatch
+            ? {
+                versionWarning:
+                  'CLI, bridge and extension versions differ. Load the matching build and reload the extension before using new commands. Reload clears sessions.',
+              }
+            : {}),
+        };
+      }
       if (payload.command === 'view') response = materializeView(response);
       else if (payload.view === true) response = materializeWorkflowView(response);
       response.requestId = requestId;
@@ -356,9 +377,21 @@ export function registerBrowserCommands(program: Command): void {
       process.removeListener('SIGTERM', cancel);
     }
   };
+  const expectation = (options: { expect?: string; expectText?: string }) => {
+    if (options.expect !== undefined && options.expectText !== undefined)
+      throw new InvalidArgumentError('Choose either --expect or --expect-text');
+    if (options.expectText !== undefined) {
+      if (!options.expectText.trim())
+        throw new InvalidArgumentError('--expect-text must not be blank');
+      return { kind: 'text', text: options.expectText };
+    }
+    return options.expect === undefined ? undefined : parseCliJson(options.expect);
+  };
   const actionOptions = (command: Command) =>
     command
       .option('--expect <json>', 'Postcondition JSON or @file/@-')
+      .option('--expect-text <text>', 'Wait for visible page text after the action')
+      .option('--changes', 'Rescan but return changes instead of a full page; not with --no-scan')
       .option('--view', 'Return a viewport screenshot after the postcondition')
       .option('--no-scan', 'Do not return a new scan; old refs still expire');
   const act = (command: Command, actions: unknown[]) =>
@@ -367,7 +400,8 @@ export function registerBrowserCommands(program: Command): void {
       actions,
       scan: command.opts().scan,
       ...(command.opts().view ? { view: true } : {}),
-      ...(command.opts().expect ? { expect: parseCliJson(command.opts().expect) } : {}),
+      ...(command.opts().changes ? { changesOnly: true } : {}),
+      expect: expectation(command.opts()),
     });
 
   program
@@ -399,19 +433,15 @@ export function registerBrowserCommands(program: Command): void {
       '--expect <json>',
       'After navigation commits, wait for this condition (JSON or @file/@-)',
     )
+    .option('--expect-text <text>', 'Wait for page text after navigation commits')
+    .option('--find <name>', 'Filter the post-readiness scan by control name before limiting')
     .option('--no-scan', 'Omit the scan after --expect')
     .option('--selector <css>', 'Scan one unique top-frame container after --expect')
-    .option(
-      '--limit <n>',
-      'Maximum elements in the post-navigation scan, 1..200',
-      (value) => parseInteger(value, 1, 200),
-      40,
+    .option('--limit <n>', 'Maximum elements in the post-navigation scan, 1..200', (value) =>
+      parseInteger(value, 1, 200),
     )
-    .option(
-      '--text <n>',
-      'Maximum text blocks in the post-navigation scan, 0..80',
-      (value) => parseInteger(value, 0, 80),
-      10,
+    .option('--text <n>', 'Maximum text blocks in the post-navigation scan, 0..80', (value) =>
+      parseInteger(value, 0, 80),
     )
     .action((url, options, command) =>
       run(command, {
@@ -419,11 +449,39 @@ export function registerBrowserCommands(program: Command): void {
         url,
         current: Boolean(options.current),
         background: Boolean(options.background),
-        ...(options.expect ? { expect: parseCliJson(options.expect) } : {}),
+        expect: expectation(options),
+        find: options.find === undefined ? undefined : { name: options.find },
         scan: options.scan,
         selector: options.selector,
         limit: options.limit,
         text: options.text,
+      }),
+    );
+  program
+    .command('find [name]')
+    .description(
+      'Find controls by text or label before limiting. Returns fresh refs, never clicks.',
+    )
+    .option('--role <role>', 'Exact role, e.g. button, textbox, combobox, link')
+    .option('--context <text>', 'Nearby field label, item heading or row header contains text')
+    .option('--exact', 'Match the whole name, ignoring case and repeated whitespace')
+    .option('--selector <css>', 'Search one unique container in the frame document')
+    .option('--frame <id>', 'Search one frame', (value) =>
+      parseInteger(value, 0, Number.MAX_SAFE_INTEGER),
+    )
+    .option('--limit <n>', 'Maximum matches, 1..200', (value) => parseInteger(value, 1, 200), 8)
+    .addHelpText(
+      'after',
+      '\nExample: aieasybrowser --session demo find Edit --role button --context Alex --exact',
+    )
+    .action((name, options, command) =>
+      run(command, {
+        command: 'scan',
+        find: { name, role: options.role, context: options.context, exact: options.exact },
+        frameId: options.frame,
+        selector: options.selector,
+        limit: options.limit,
+        text: 3,
       }),
     );
   program
@@ -503,14 +561,18 @@ export function registerBrowserCommands(program: Command): void {
   actionOptions(
     program
       .command('act <json>')
-      .description('Run up to 100 ordered click/fill/select/press actions, check, and rescan'),
+      .description('Run up to 100 ordered click/fill/select/press actions, check, and rescan')
+      .addHelpText(
+        'after',
+        `\nUse refs from one scan. Each action needs op. Example:\naieasybrowser --session demo act '[{"op":"fill","ref":"<field>","value":"tea"},{"op":"click","ref":"<button>"}]' --expect-text Results --changes`,
+      ),
   ).action((json, _options, command) => {
     const parsed = parseCliJson(json);
     return act(command, Array.isArray(parsed) ? parsed : [parsed]);
   });
   actionOptions(program.command('click <ref>').description('Click a ref from the latest scan'))
     .option('--double', 'Double-click the element')
-    .option('--trusted', 'Send trusted CDP mouse input (top frame only)')
+    .option('--trusted', 'Send trusted mouse input to the visible target')
     .action((ref, options, command) =>
       act(command, [
         {
@@ -590,13 +652,14 @@ export function registerBrowserCommands(program: Command): void {
     .command('call <tool> [json]')
     .description('Call an advanced browser tool with JSON or @file/@-; expires refs')
     .option('--expect <json>', 'Postcondition JSON or @file/@- in the tool target tab')
+    .option('--expect-text <text>', 'Wait for text in the tool target tab')
     .option('--view', 'Return a viewport screenshot after the postcondition')
     .action((tool, json, options, command) =>
       run(command, {
         command: 'call',
         tool,
         args: json === undefined ? {} : parseCliJson(json),
-        ...(options.expect ? { expect: parseCliJson(options.expect) } : {}),
+        expect: expectation(options),
         ...(options.view ? { view: true } : {}),
       }),
     );

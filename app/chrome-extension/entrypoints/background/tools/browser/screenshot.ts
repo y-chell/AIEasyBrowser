@@ -501,18 +501,6 @@ class ScreenshotTool extends BaseBrowserToolExecutor {
     const explicit = await this.tryGetTab(args.tabId);
     const tab = explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
 
-    // Check URL restrictions
-    if (
-      tab.url?.startsWith('chrome://') ||
-      tab.url?.startsWith('edge://') ||
-      tab.url?.startsWith('https://chrome.google.com/webstore') ||
-      tab.url?.startsWith('https://microsoftedge.microsoft.com/')
-    ) {
-      return createErrorResponse(
-        'Cannot capture special browser pages or web store pages due to security restrictions.',
-      );
-    }
-
     let finalImageDataUrl: string | undefined;
     let finalImageWidthCss: number | undefined;
     let finalImageHeightCss: number | undefined;
