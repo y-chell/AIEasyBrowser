@@ -107,6 +107,8 @@ export const browserCommandSchema = z.discriminatedUnion('command', [
       expect: browserConditionSchema.optional(),
       scan: z.boolean().default(true),
       selector: z.string().trim().min(1).max(2048).optional(),
+      limit: z.number().int().min(1).max(200).default(40),
+      text: z.number().int().min(0).max(80).default(10),
     })
     .strict(),
   z.object({ command: z.literal('scan'), ...common, ...scanOptions }).strict(),

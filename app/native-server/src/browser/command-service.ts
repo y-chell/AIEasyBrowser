@@ -767,8 +767,8 @@ export class BrowserCommandService {
           state.phase = 'scan';
           const page = command.scan
             ? await this.scan(session, signal, {
-                limit: 40,
-                text: 10,
+                limit: command.limit,
+                text: command.text,
                 frameId: 0,
                 selector: command.selector,
               })

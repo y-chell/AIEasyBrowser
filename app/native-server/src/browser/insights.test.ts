@@ -274,6 +274,7 @@ describe('usage investigation candidates', () => {
     append(...records);
     const rendered = renderInsights(collectInsights({ days: 7, source: 'live' }, now));
     expect(rendered).toContain('phase=expect / actionStatus=completed');
+    expect(rendered).toContain('act: 3/3 failed (100.0%)');
   });
   test('counts each completion once, groups failures, flags successful repetition and skips ordinary wait latency', () => {
     const failed = row({ ok: false, code: 'STALE_REF', tool: 'act', durationMs: 6000 });
@@ -323,6 +324,28 @@ describe('usage investigation candidates', () => {
     expect(report.findings).toHaveLength(1);
     expect(report.findings[0].laterSuccessfulCalls).toBe(0);
   });
+  test('reports overall and per-operation failure rates by version', () => {
+    const records = [
+      row({ tool: 'scan', version: '0.5.9' }),
+      row({ tool: 'scan', version: '0.5.10', ok: false, code: 'TIMEOUT' }),
+      row({ tool: 'eval', version: '0.5.10', ok: false, code: 'BROWSER_ERROR' }),
+    ];
+    const report = summarizeUsage(records);
+    expect(report.versionMetrics).toEqual([
+      { version: '0.5.10', calls: 2, failedCalls: 2, failureRate: 1 },
+      { version: '0.5.9', calls: 1, failedCalls: 0, failureRate: 0 },
+    ]);
+    expect(report.operationMetrics).toContainEqual({
+      operation: 'scan',
+      calls: 2,
+      failedCalls: 1,
+      failureRate: 0.5,
+      versions: [
+        { version: '0.5.10', calls: 1, failedCalls: 1, failureRate: 1 },
+        { version: '0.5.9', calls: 1, failedCalls: 0, failureRate: 0 },
+      ],
+    });
+  });
 });
 
 describe('durable local agent feedback', () => {
@@ -364,8 +387,67 @@ describe('durable local agent feedback', () => {
     expect(report.calls).toBe(55);
     expect(report.feedbackGroups).toHaveLength(1);
     expect(report.feedbackGroups[0].occurrences).toBe(2);
+    expect(report.feedbackCategories).toContainEqual(
+      expect.objectContaining({ category: 'other', reports: 2, sessions: 1 }),
+    );
     expect(collectInsights({ days: 7, source: 'all' }, now).calls).toBe(56);
     expect(collectInsights({ days: 7, source: 'live', session: 'unmatched' }, now).calls).toBe(0);
+  });
+  test('clusters feedback linked to the same failure signature without merging different failures', () => {
+    const otherScope = usageScope('other', 'http://127.0.0.1:12307/browser');
+    const thirdScope = usageScope('third', 'http://127.0.0.1:12307/browser');
+    const first = row({ tool: 'eval', ok: false, code: 'TIMEOUT', phase: 'eval' });
+    const second = row({
+      ...otherScope,
+      tool: 'eval',
+      ok: false,
+      code: 'TIMEOUT',
+      phase: 'eval',
+    });
+    const third = row({
+      ...thirdScope,
+      tool: 'scan',
+      ok: false,
+      code: 'TIMEOUT',
+      phase: 'scan',
+    });
+    append(first, second, third);
+    saveFeedback(
+      { ...feedback, problem: 'First timeout description', requestId: first.requestId },
+      scope,
+      'live',
+      now,
+    );
+    saveFeedback(
+      { ...feedback, problem: 'Different words for the same timeout', requestId: second.requestId },
+      otherScope,
+      'live',
+      now,
+    );
+    saveFeedback(
+      { ...feedback, problem: 'A scan timeout', requestId: third.requestId },
+      thirdScope,
+      'live',
+      now,
+    );
+
+    const report = collectInsights({ days: 7, source: 'live' }, now);
+    expect(report.feedbackGroups).toHaveLength(2);
+    expect(report.feedbackGroups).toContainEqual(
+      expect.objectContaining({
+        signal: expect.objectContaining({
+          kind: 'command_failed',
+          operation: 'eval',
+          code: 'TIMEOUT',
+        }),
+        occurrences: 2,
+        sessions: 2,
+      }),
+    );
+    expect(report.feedbackCategories).toContainEqual(
+      expect.objectContaining({ category: 'other', reports: 3, sessions: 3 }),
+    );
+    expect(renderInsights(report)).toContain('other: 3 reports, 3 session keys');
   });
   test('keeps early failures and their surrounding calls when a long task ends successfully', () => {
     const records = Array.from({ length: 153 }, (_, i) =>

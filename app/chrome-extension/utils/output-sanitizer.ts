@@ -78,7 +78,11 @@ export function sanitizeAndLimitOutput(
   const maxObjectKeys = normalizePositiveInt(options.maxObjectKeys, DEFAULT_MAX_OBJECT_KEYS);
   const maxStringLength = normalizePositiveInt(options.maxStringLength, DEFAULT_MAX_STRING_LENGTH);
 
-  const { value: sanitizedValue, redacted } = sanitizeValue(value, {
+  const {
+    value: sanitizedValue,
+    redacted,
+    truncated: structurallyTruncated,
+  } = sanitizeValue(value, {
     maxDepth,
     maxArrayLength,
     maxObjectKeys,
@@ -90,7 +94,7 @@ export function sanitizeAndLimitOutput(
 
   return {
     text: truncated.text,
-    truncated: truncated.truncated,
+    truncated: structurallyTruncated || truncated.truncated,
     redacted,
     originalBytes: truncated.originalBytes,
   };
@@ -145,19 +149,24 @@ function sanitizeValue(
     maxObjectKeys: number;
     maxStringLength: number;
   },
-): { value: unknown; redacted: boolean } {
+): { value: unknown; redacted: boolean; truncated: boolean } {
   const { maxDepth, maxArrayLength, maxObjectKeys, maxStringLength } = limits;
   const seen = new WeakMap<object, unknown>();
   let redacted = false;
+  let truncated = false;
 
   const walk = (v: unknown, depth: number): unknown => {
-    if (depth < 0) return '[MaxDepth]';
+    if (depth < 0) {
+      truncated = true;
+      return '[MaxDepth]';
+    }
 
     if (typeof v === 'string') {
       const sanitized = sanitizeText(v);
       if (sanitized.redacted) redacted = true;
       let s = sanitized.text;
       if (s.length > maxStringLength) {
+        truncated = true;
         s = `${s.slice(0, maxStringLength)}... [truncated ${s.length - maxStringLength} chars]`;
       }
       return s;
@@ -189,7 +198,10 @@ function sanitizeValue(
       for (let i = 0; i < len; i++) {
         out.push(walk(obj[i], depth - 1));
       }
-      if (obj.length > maxArrayLength) out.push('[...truncated]');
+      if (obj.length > maxArrayLength) {
+        truncated = true;
+        out.push('[...truncated]');
+      }
       return out;
     }
 
@@ -207,12 +219,15 @@ function sanitizeValue(
       }
       out[key] = walk(obj[key], depth - 1);
     }
-    if (keys.length > maxObjectKeys) out.__truncated__ = true;
+    if (keys.length > maxObjectKeys) {
+      truncated = true;
+      out.__truncated__ = true;
+    }
 
     return out;
   };
 
-  return { value: walk(value, maxDepth), redacted };
+  return { value: walk(value, maxDepth), redacted, truncated };
 }
 
 export function isSensitiveKey(key: string): boolean {

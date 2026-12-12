@@ -401,6 +401,18 @@ export function registerBrowserCommands(program: Command): void {
     )
     .option('--no-scan', 'Omit the scan after --expect')
     .option('--selector <css>', 'Scan one unique top-frame container after --expect')
+    .option(
+      '--limit <n>',
+      'Maximum elements in the post-navigation scan, 1..200',
+      (value) => parseInteger(value, 1, 200),
+      40,
+    )
+    .option(
+      '--text <n>',
+      'Maximum text blocks in the post-navigation scan, 0..80',
+      (value) => parseInteger(value, 0, 80),
+      10,
+    )
     .action((url, options, command) =>
       run(command, {
         command: 'open',
@@ -410,6 +422,8 @@ export function registerBrowserCommands(program: Command): void {
         ...(options.expect ? { expect: parseCliJson(options.expect) } : {}),
         scan: options.scan,
         selector: options.selector,
+        limit: options.limit,
+        text: options.text,
       }),
     );
   program

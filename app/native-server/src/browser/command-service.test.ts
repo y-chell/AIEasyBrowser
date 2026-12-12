@@ -749,6 +749,20 @@ describe('named CLI browser workflows', () => {
       error: { code: 'STALE_REF' },
     });
   });
+  test('open applies the requested element and text budgets to its postcondition scan', async () => {
+    await run({
+      command: 'open',
+      url: 'https://fixture.test/new',
+      expect: { kind: 'text', text: 'Ready' },
+      limit: 120,
+      text: 30,
+    });
+    expect(
+      send.mock.calls.find(([payload]) => payload.name === 'chrome_scan_compact')?.[0],
+    ).toMatchObject({
+      args: { maxElements: 120, maxTextBlocks: 30, frameId: 0 },
+    });
+  });
   test('open supports a scoped scan and --no-scan does not scan', async () => {
     send.mockImplementation(async (payload) =>
       payload.name === 'chrome_scan_compact'

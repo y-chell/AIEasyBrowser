@@ -70,6 +70,10 @@ describe('browser CLI grammar and HTTP transport', () => {
           '{"kind":"element","selector":"#ready"}',
           '--selector',
           'main',
+          '--limit',
+          '120',
+          '--text',
+          '30',
         ]),
       ).toMatchObject({
         command: 'open',
@@ -77,6 +81,8 @@ describe('browser CLI grammar and HTTP transport', () => {
         scan: true,
         expect: { kind: 'element', selector: '#ready' },
         selector: 'main',
+        limit: 120,
+        text: 30,
       });
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(readUsage().records.filter((row) => !before.has(row.requestId))).toEqual([

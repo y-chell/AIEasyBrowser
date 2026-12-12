@@ -174,7 +174,7 @@ aieasybrowser --session demo click <ref> --expect '{"kind":"text","text":"Result
 aieasybrowser --session research open 'https://github.com/y-chell/AIEasyBrowser' --background --expect '{"kind":"page","url":"/y-chell/AIEasyBrowser","selector":"article"}' --selector 'article'
 ```
 
-`open --expect` 先观察顶层导航提交，再检查条件，最后在 `result.page` 返回带 ref 的扫描；顶层 `url`、`title` 与此次扫描一致，成功消息确认指定条件已通过，不再返回导航初期的 `pendingUrl`、`tabStatus`。`--selector` 限定顶层扫描区域，`--no-scan` 只等待且不提供当前 `url`、`title`；两者不能同时使用。普通 `open` 仍只请求导航。复用已打开的 URL 时不重新导航，但仍检查条件。`navigationStatus:"committed"` 和 `commit` 表示已观察到浏览器提交，`commit.url` 是提交时的地址，不代表等待后的当前地址或站点数据加载完成；后者由显式条件确认，同 URL 重载也不会把旧文档提前当成成功。整个流程共享 `--timeout`。导航请求发出后，等待或扫描失败仍保留 `actionStatus:"completed"`、选中的标签及 `error.details.navigation`。`open`、`act`、`call` 的验证通过后，若扫描或截图失败，失败响应顶层仍保留 `expectation`；观察该标签，不要因后续失败重新执行动作。
+`open --expect` 先观察顶层导航提交，再检查条件，最后在 `result.page` 返回带 ref 的扫描；顶层 `url`、`title` 与此次扫描一致，成功消息确认指定条件已通过，不再返回导航初期的 `pendingUrl`、`tabStatus`。`--selector` 限定顶层扫描区域，`--limit <n>`（1..200）设置元素预算，`--text <n>`（0..80）设置文本预算。`--no-scan` 只等待且不提供当前 `url`、`title`，此时扫描预算不起作用；它不能与 `--selector` 同用。普通 `open` 仍只请求导航。复用已打开的 URL 时不重新导航，但仍检查条件。`navigationStatus:"committed"` 和 `commit` 表示已观察到浏览器提交，`commit.url` 是提交时的地址，不代表等待后的当前地址或站点数据加载完成；后者由显式条件确认，同 URL 重载也不会把旧文档提前当成成功。整个流程共享 `--timeout`。导航请求发出后，等待或扫描失败仍保留 `actionStatus:"completed"`、选中的标签及 `error.details.navigation`。`open`、`act`、`call` 的验证通过后，若扫描或截图失败，失败响应顶层仍保留 `expectation`；观察该标签，不要因后续失败重新执行动作。
 
 已知目标区域时，用 `scan --selector 'main'` 限定扫描范围。选择器必须在指定 frame 的文档中唯一匹配（默认顶层，子 frame 用 `--frame <id>`）；只遍历该容器及后代，包括开放和闭合的 Shadow DOM，不进入 iframe 的子文档。返回的 `scope` 标明范围，`truncated:false` 只表示这个范围内没有被预算截断。选择器无效、不存在或匹配多个容器分别返回 `SCAN_SCOPE_INVALID`、`SCAN_SCOPE_NOT_FOUND`、`SCAN_SCOPE_AMBIGUOUS`。动作和等待后的自动扫描沿用该范围；直接执行不带选择器的 `scan`、`use` 或 `open` 清除范围。优先使用稳定容器，避免依赖选中状态的 class。容器外的 portal 菜单不在局部扫描内，需要整页扫描。若动作已经完成但容器随后消失或不再匹配，扫描失败仍保留 `actionStatus:"completed"`，不要重放动作。
 
@@ -314,7 +314,7 @@ aieasybrowser insights --source test
 
 数据统一位于 Windows 的 `%LOCALAPPDATA%\aieasybrowser\logs`、macOS 的 `~/Library/Logs/aieasybrowser`、Linux 的 `$XDG_STATE_HOME/aieasybrowser/logs`（未设置时为 `~/.local/state/aieasybrowser/logs`）。`AIEASYBROWSER_LOG_DIR` 可覆盖此位置，CLI 和 Bridge 应使用同一目录。自动记录复用 `native-server.log`，单文件上限 5 MiB，最多保留当前文件和 5 个归档。主动反馈放在 `feedback/<UUID>.json`，包含独立证据快照，重启、构建和日志轮换不删除它；临时写入未完成的文件不会被当成成功反馈。只保存在本机，不自动上传 GitHub，也不写入其他项目的 plan。自动日志写入失败会在 stderr 明确提示，不改变已执行浏览器动作的结果，也不会因此重试动作；主动反馈保存失败则返回错误。
 
-汇总按操作、错误码、失败阶段和动作执行状态合并调用问题，按类别和归一化后的相同描述合并主动反馈，保留版本、出现次数、会话数及证据 ID。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
+汇总按操作、错误码、失败阶段和动作执行状态合并调用问题；提供 `requestId` 的反馈按类别和关联调用的失败/截断特征分组，其他反馈按类别及归一化后的相同描述分组。报告包含按版本和操作拆分的失败率及调用分母，并汇总各反馈类别的数量。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
 
 连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、截断及失败调用会成为待分析候选。`scan_truncated`（证据字段 `truncated`）表示扫描达到预算，包括动作后附带的扫描。`output_truncated`（证据字段 `outputTruncated:true`）表示 `eval`、`chrome_javascript`、`chrome_cdp_command` 或 `chrome_cdp_batch` 中的某条结果报告了字节截断，也包括 `table`／`chrome_read_table` 的行数或字节预算截断。不把工具分页算作输出截断，旧记录也不会补算。停在 `expect` 阶段的慢调用单列为 `slow_check`，耗时仍是整条命令的耗时，不代表纯断言耗时。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
 
