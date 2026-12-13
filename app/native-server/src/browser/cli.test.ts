@@ -17,6 +17,7 @@ import { readFeedback, readUsage } from './insights';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import { getLogFilePath } from '../util/diag-log';
+import { usageLogId } from './usage';
 
 jest.mock('./display-awake', () => ({
   ...jest.requireActual<typeof import('./display-awake')>('./display-awake'),
@@ -49,6 +50,14 @@ async function parse(argv: string[]) {
   registerBrowserCommands(command);
   await command.parseAsync(argv, { from: 'user' });
   return JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+}
+
+function denyLogLock(code: string) {
+  const open = fs.openSync.bind(fs);
+  jest.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+    if (file === getLogFilePath() + '.lock') throw Object.assign(new Error('denied'), { code });
+    return open(file, flags, mode);
+  });
 }
 
 describe('browser CLI grammar and HTTP transport', () => {
@@ -94,6 +103,7 @@ describe('browser CLI grammar and HTTP transport', () => {
       frameId: 5,
       selector: 'main',
       limit: 8,
+      text: 3,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const record = readUsage().records.find((row) => row.requestId === requestId);
@@ -237,6 +247,78 @@ describe('browser CLI grammar and HTTP transport', () => {
       fs.unlinkSync(lock);
     }
   });
+  test.each(['EPERM', 'EACCES', 'EROFS', 'ERR_ACCESS_DENIED'])(
+    'a restricted CLI sends only a sanitized completion to its bridge on %s',
+    async (code) => {
+      denyLogLock(code);
+      const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const requestId = randomUUID();
+      fetchMock
+        .mockResolvedValueOnce(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              requestId,
+              result: { actionStatus: 'completed', completed: 1, page: { truncated: true } },
+            }),
+          ),
+        )
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await parse([
+        '--url',
+        'http://127.0.0.1:23456',
+        '--session',
+        'PRIVATE_SESSION',
+        'fill',
+        'PRIVATE_REF',
+        'PRIVATE_VALUE',
+      ]);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const [url, options] = fetchMock.mock.calls[1];
+      expect(String(url)).toBe('http://127.0.0.1:23456/usage');
+      expect(options).toMatchObject({
+        method: 'POST',
+        redirect: 'error',
+        headers: { 'x-aieasybrowser-log-id': usageLogId() },
+      });
+      expect(JSON.parse(options?.body as string)).toMatchObject({
+        tool: 'fill',
+        requestId,
+        actionStatus: 'completed',
+        completed: 1,
+        truncated: true,
+        outputBytes: Buffer.byteLength(stdout.mock.calls[0][0] as string),
+        source: 'test',
+      });
+      expect(options?.body).not.toContain('PRIVATE_');
+      expect(options?.body).not.toContain(process.cwd());
+      expect(stderr).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(0);
+    },
+  );
+  test.each([false, true])(
+    'reports an unsuccessful usage write without replaying a click (offline: %s)',
+    async (offline) => {
+      denyLogLock('EPERM');
+      const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      fetchMock.mockResolvedValueOnce(
+        new Response('{"ok":true,"result":{"completed":1,"actionStatus":"completed"}}'),
+      );
+      if (offline) fetchMock.mockRejectedValueOnce(new Error('offline'));
+      else fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      await parse(['click', 'fixture']);
+      expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+        '/browser',
+        '/usage',
+      ]);
+      expect(JSON.parse(stdout.mock.calls[0][0] as string)).toMatchObject({
+        ok: true,
+        result: { completed: 1 },
+      });
+      expect(stderr.mock.calls[0][0]).toContain(offline ? 'offline' : 'HTTP 500');
+      expect(process.exitCode).toBe(0);
+    },
+  );
   test('retains the server correlation ID in CLI output and logs exactly one completion', async () => {
     const requestId = randomUUID();
     fetchMock.mockResolvedValue(
@@ -326,7 +408,7 @@ describe('browser CLI grammar and HTTP transport', () => {
     await expect(
       command.parseAsync(['scan', '--limit', 'PRIVATE_INVALID'], { from: 'user' }),
     ).rejects.toThrow();
-    recordRejectedUsage(command, {
+    await recordRejectedUsage(command, {
       ok: false,
       error: { code: 'INVALID_ARGUMENT', message: 'PRIVATE_INVALID' },
       actionStatus: 'not_started',
@@ -336,6 +418,44 @@ describe('browser CLI grammar and HTTP transport', () => {
     ).toBe(true);
     expect(fetchMock).not.toHaveBeenCalled();
   });
+  test.each(['http://127.0.0.1:23456', 'https://invalid.test/'])(
+    'a sandboxed argument error only reports metadata to a validated local URL: %s',
+    async (url) => {
+      denyLogLock('EPERM');
+      const stderr = jest.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const command = new Command().exitOverride().configureOutput({ writeErr: () => undefined });
+      registerBrowserCommands(command);
+      await expect(
+        command.parseAsync(['--url', url, 'open', 'https://private.test', '--text', '2400'], {
+          from: 'user',
+        }),
+      ).rejects.toThrow();
+      const requestId = randomUUID();
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await recordRejectedUsage(command, {
+        ok: false,
+        requestId,
+        error: { code: 'INVALID_ARGUMENT', message: 'PRIVATE_INVALID' },
+        actionStatus: 'not_started',
+      });
+      if (url.includes('invalid.test')) {
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(stderr).toHaveBeenCalled();
+        return;
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const [target, options] = fetchMock.mock.calls[0];
+      expect(String(target)).toBe(`${url}/usage`);
+      expect(JSON.parse(options?.body as string)).toMatchObject({
+        requestId,
+        tool: 'open',
+        code: 'INVALID_ARGUMENT',
+        actionStatus: 'not_started',
+      });
+      expect(options?.body).not.toMatch(/private/i);
+      expect(stderr).not.toHaveBeenCalled();
+    },
+  );
   test('does not interpret an arbitrary raw tool view property as a workflow screenshot', async () => {
     fetchMock.mockResolvedValue(
       new Response(JSON.stringify({ ok: true, result: { view: 'page-data' } })),
@@ -484,6 +604,29 @@ describe('browser CLI grammar and HTTP transport', () => {
     expect(payload.scan).toBe(false);
   });
   test.each([
+    ['open', 'https://fixture.test/', '--expect-text', 'Ready'],
+    ['scan'],
+    ['find', 'Edit'],
+    ['act', '[{"op":"click","ref":"r"}]', '--expect-text', 'Subject'],
+    ['click', 'r'],
+    ['fill', 'r', 'value'],
+    ['select', 'r', 'value', '--changes'],
+    ['press', 'Enter'],
+    ['wait', '{"kind":"text","text":"Ready"}'],
+  ])('accepts the same scan budget in %s', async (...args) => {
+    expect(await parse([...args, '--limit', '45', '--text', '40'])).toMatchObject({
+      limit: 45,
+      text: 40,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  test.each([
+    [['find', 'Edit', '--limit', '1', '--text', '0'], { limit: 1, text: 0 }],
+    [
+      ['wait', '{"kind":"text","text":"ok"}', '--limit', '200', '--text', '80'],
+      { limit: 200, text: 80 },
+    ],
+    [['press', 'Enter', '--no-scan', '--text', '0'], { scan: false, text: 0 }],
     [['tabs', '--match', 'github'], { command: 'tabs', match: 'github' }],
     [
       ['open', 'https://fixture.test/', '--expect-text', 'Ready', '--find', 'Save'],
@@ -544,6 +687,9 @@ describe('browser CLI grammar and HTTP transport', () => {
   });
   test.each([
     ['scan', '--limit', '1.5'],
+    ['press', 'Enter', '--text', '-1'],
+    ['wait', '{}', '--text', '81'],
+    ['click', 'r', '--limit', '201'],
     ['find', 'Edit', '--limit', '0'],
     ['open', 'https://fixture.test/', '--expect-text', '  '],
     ['click', 'r', '--expect-text', 'Ready', '--expect', '{}'],

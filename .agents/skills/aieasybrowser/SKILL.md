@@ -41,7 +41,11 @@ When readiness is known, combine navigation, wait, and observation:
 aieasybrowser --session task open 'https://example.test/settings' --background --expect-text Settings --find Version
 ```
 
-`open --expect` waits for the navigation commit and then checks the condition. `--find` and `--selector` require an expectation and a scan. `--no-scan` only waits and returns no current page or refs. `--limit` and `--text` bound the post-navigation scan.
+`open --expect` waits for the navigation commit and then checks the condition. `--find` and `--selector` require an expectation and a scan. `--no-scan` only waits and returns no current page or refs.
+
+Use `--limit` for **controls** (1..200) and `--text` for **text blocks** (0..80). `--text 0` omits text. A character count like `--text 2400` is invalid. `scan` and `open --expect` default to 40 controls and 10 blocks. `find` defaults to 8 and 3. `act`, `click`, `fill`, `select`, `press` and `wait` accept both flags for one rescan, including `--changes` on actions.
+
+`find` and `open --find` apply the filter, frame, selector and budgets only to that lookup. The next action or wait scans the whole page by default (40/10). Use `click <ref> --expect-text 'New form' --limit 45 --text 40` to get fresh controls directly. A regular `scan --selector` keeps its scope and budgets for rescans until another explicit lookup, scan or tab change.
 
 `act` accepts up to 100 ordered actions. Every action needs an `op` discriminator: `click`, `fill`, `select`, or `press`. Batch only stable actions; stop at navigation, DOM replacement, or a step that needs a new observation. Prefer:
 
@@ -49,7 +53,7 @@ aieasybrowser --session task open 'https://example.test/settings' --background -
 aieasybrowser --session task act '[{"op":"fill","ref":"<field>","value":"text"},{"op":"click","ref":"<save>"}]' --expect-text 'Saved successfully' --changes
 ```
 
-`--changes` rescans and returns `changes` plus a compact `observation` instead of echoing the full page and option arrays. `--changes` cannot be combined with `--no-scan`. Use `--no-scan` when the explicit check is sufficient and no new refs are needed.
+`--changes` rescans and returns `changes` plus a compact `observation` instead of echoing the full page and option arrays. With `changes.scopeChanged:true`, only comparable changes are reported. Omit `--changes` when you need the new page's controls. `--changes` cannot be combined with `--no-scan`. Use `--no-scan` when the explicit check is sufficient and no new refs are needed.
 
 Never replay a mutation because a check, rescan, or screenshot failed. If `actionStatus:"completed"` or `"unknown"`, inspect the page first. `error.details.recovery` gives the target, suggested next observation, and `doNotReplay:true` when repeating is unsafe.
 
@@ -84,7 +88,7 @@ Important signals:
 - `TIMEOUT`, `actionStatus:"unknown"`: the action may have happened; observe before mutating.
 - `phase:"expect"`, `actionStatus:"completed"`: the action ran; only the check failed.
 - `truncated:true` or non-empty `errors`: the observation is incomplete, not an empty page.
-- `INVALID_ARGUMENT`: fix the command. For `act`, every object requires `op`.
+- `INVALID_ARGUMENT` with `not_started` means it is safe to correct the command. For a scan budget error, read `error.details.parameter`, `received`, `unit`, `range` and `hint`. For `act`, every object requires `op`.
 
 Use advanced capabilities only when the core loop cannot answer the task. Discover schemas on demand:
 

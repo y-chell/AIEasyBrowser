@@ -20,6 +20,7 @@ import {
 } from './http-security';
 import { BrowserCommandService } from '../browser/command-service';
 import { BrowserCommandError, browserFailure } from '../browser/protocol';
+import { usageLogId, usageRecordSchema } from '../browser/usage';
 import { logger, startTimer } from '../util/diag-log';
 
 export class Server {
@@ -101,6 +102,20 @@ export class Server {
   }
 
   private setupBrowserRoutes(): void {
+    const usageInput = usageRecordSchema.strict();
+    this.fastify.post(
+      '/usage',
+      { preHandler: this.securityGuard, bodyLimit: 2048 },
+      async (request, reply) => {
+        const parsed = usageInput.safeParse(request.body);
+        if (!parsed.success) return reply.code(400).send({ code: 'INVALID_USAGE' });
+        // Never redirect a workspace's records to a different log or accept a path from a client.
+        if (request.headers['x-aieasybrowser-log-id'] !== usageLogId())
+          return reply.code(409).send({ code: 'LOG_DIRECTORY_MISMATCH' });
+        if (logger.info(parsed.data)) return reply.code(500).send({ code: 'LOG_WRITE_FAILED' });
+        return reply.code(204).send();
+      },
+    );
     this.fastify.post('/browser', { preHandler: this.securityGuard }, async (request, reply) => {
       const controller = new AbortController();
       const rawTimeout = (request.body as { timeoutMs?: unknown } | undefined)?.timeoutMs;

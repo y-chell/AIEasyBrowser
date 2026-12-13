@@ -7,6 +7,9 @@ import {
   browserCommandSchema,
   browserFailure,
   BrowserCommandError,
+  DEFAULT_SCAN_BUDGET,
+  SCAN_LIMITS,
+  scanBudgetError,
   type ActionStatus,
   type BrowserCommand,
   type BrowserCommandResponse,
@@ -35,7 +38,7 @@ interface BrowserSession {
   revision: number;
   refs: Map<string, ElementTarget>;
   documents: Map<number, string>;
-  scanOptions: ScanOptions;
+  rescanOptions: Omit<ScanOptions, 'find'>;
   observation?: ScanObservation;
   busy: boolean;
 }
@@ -46,6 +49,7 @@ interface WorkflowState {
   completed: number;
   failedAction?: number;
   expectation?: unknown;
+  navigation?: Record<string, unknown>;
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -231,6 +235,11 @@ export class BrowserCommandService {
         code: 'INVALID_ARGUMENT',
       });
       const actionIssue = parsed.error.issues.some((issue) => issue.path[0] === 'actions');
+      const key = parsed.error.issues[0]?.path[0];
+      if ((key === 'limit' || key === 'text') && isRecord(raw)) {
+        const error = scanBudgetError(key, raw[key]);
+        return browserFailure(error.code, error.message, error.details);
+      }
       return browserFailure(
         'INVALID_ARGUMENT',
         actionIssue
@@ -288,7 +297,7 @@ export class BrowserCommandService {
         revision: 0,
         refs: new Map(),
         documents: new Map(),
-        scanOptions: { limit: 40, text: 10 },
+        rescanOptions: DEFAULT_SCAN_BUDGET,
         busy: false,
       };
       this.sessions.set(command.session, session);
@@ -352,22 +361,25 @@ export class BrowserCommandService {
         code,
       });
       const hint = recovery(code, state, command, session.tabId);
+      const { navigation, ...progress } = state;
+      const details = cause instanceof BrowserCommandError ? cause.details : undefined;
       return {
         ok: false,
         session: command.session,
         error: {
           code,
           message,
-          ...(hint || (cause instanceof BrowserCommandError && cause.details)
+          ...(hint || navigation || details
             ? {
                 details: {
-                  ...(cause instanceof BrowserCommandError ? cause.details : {}),
+                  ...details,
+                  ...(navigation ? { navigation } : {}),
                   ...(hint ? { recovery: hint } : {}),
                 },
               }
             : {}),
         },
-        ...state,
+        ...progress,
       };
     } finally {
       session.busy = false;
@@ -471,7 +483,27 @@ export class BrowserCommandService {
     }
   }
 
-  private async scan(session: BrowserSession, signal: AbortSignal, options = session.scanOptions) {
+  private async scan(session: BrowserSession, signal: AbortSignal, options: ScanOptions) {
+    const page = await this.observe(session, signal, options);
+    // A lookup can target a link or container that disappears on the next navigation.
+    session.rescanOptions = options.find ? DEFAULT_SCAN_BUDGET : options;
+    return page;
+  }
+
+  private rescan(
+    session: BrowserSession,
+    signal: AbortSignal,
+    overrides: { limit?: number; text?: number },
+  ) {
+    const defaults = session.rescanOptions;
+    return this.observe(session, signal, {
+      ...defaults,
+      limit: overrides.limit ?? defaults.limit,
+      text: overrides.text ?? defaults.text,
+    });
+  }
+
+  private async observe(session: BrowserSession, signal: AbortSignal, options: ScanOptions) {
     const tabId = this.target(session);
     this.invalidate(session);
     session.revision += 1;
@@ -702,8 +734,11 @@ export class BrowserCommandService {
           nextScan: {
             command: 'scan',
             frameId: frame.frameId,
-            limit: Math.min(200, Math.max(options.limit, matchedElements)),
-            text: options.text === 0 ? 0 : Math.min(80, Math.max(options.text, matchedText)),
+            limit: Math.min(SCAN_LIMITS.limit.max, Math.max(options.limit, matchedElements)),
+            text:
+              options.text === 0
+                ? 0
+                : Math.min(SCAN_LIMITS.text.max, Math.max(options.text, matchedText)),
             ...(options.selector ? { selector: options.selector } : {}),
             ...(options.find ? { find: options.find } : {}),
           },
@@ -716,7 +751,6 @@ export class BrowserCommandService {
     signal.throwIfAborted();
     session.refs = refs;
     session.documents = documents;
-    session.scanOptions = options;
     const match = options.find && {
       filter: options.find,
       matchedAtLeast,
@@ -746,7 +780,7 @@ export class BrowserCommandService {
       errors,
       ...(scanHints.length ? { scanHints } : {}),
     };
-    session.observation = { page, documents: new Map(documents), targets: new Map(refs) };
+    session.observation = { page, options, documents: new Map(documents), targets: new Map(refs) };
     return page;
   }
 
@@ -800,7 +834,7 @@ export class BrowserCommandService {
         signal.throwIfAborted();
         this.invalidate(session);
         session.tabId = command.tabId;
-        session.scanOptions = { limit: 40, text: 10 };
+        session.rescanOptions = DEFAULT_SCAN_BUDGET;
         return {
           ...selected,
           ...(isRecord(focused) && focused.focusVerification
@@ -819,7 +853,7 @@ export class BrowserCommandService {
           );
         const tabId = command.current ? this.target(session) : undefined;
         this.invalidate(session);
-        session.scanOptions = { limit: 40, text: 10 };
+        session.rescanOptions = DEFAULT_SCAN_BUDGET;
         state.actionStatus = 'unknown';
         let opened;
         try {
@@ -839,6 +873,7 @@ export class BrowserCommandService {
             error instanceof BrowserCommandError ? error.details?.navigation : undefined;
           if (isRecord(navigation) && Number.isInteger(navigation.tabId)) {
             session.tabId = navigation.tabId;
+            state.navigation = navigation;
             state.actionStatus = 'completed';
             state.completed = 1;
           }
@@ -849,55 +884,48 @@ export class BrowserCommandService {
         if (!Number.isInteger(opened?.tabId))
           throw new BrowserCommandError('INVALID_RESULT', 'Navigation returned no tabId');
         session.tabId = opened.tabId;
+        // A later deadline replaces the thrown error, but cannot undo a confirmed navigation.
+        state.navigation = opened;
         if (!command.expect) return { ...opened, actionStatus: state.actionStatus };
-        try {
-          if (!['committed', 'not_requested'].includes(opened.navigationStatus))
-            throw new BrowserCommandError(
-              'INVALID_RESULT',
-              'Navigation did not confirm a commit or explicit URL reuse',
-            );
-          state.phase = 'expect';
-          const expectation = await this.invoke(
-            session,
-            'chrome_wait_for',
-            { tabId: opened.tabId, frameId: 0, condition: command.expect, timeoutMs: waitBudget() },
-            signal,
+        if (!['committed', 'not_requested'].includes(opened.navigationStatus))
+          throw new BrowserCommandError(
+            'INVALID_RESULT',
+            'Navigation did not confirm a commit or explicit URL reuse',
           );
-          state.expectation = expectation;
-          state.phase = 'scan';
-          const page = command.scan
-            ? await this.scan(session, signal, {
-                limit: command.limit,
-                text: command.text,
-                frameId: 0,
-                selector: command.selector,
-                find: command.find,
-              })
-            : undefined;
-          // tabs.create/update snapshots may still describe the previous document.
-          // Only a completed scan supplies current page metadata; commit stays historical.
-          const {
-            url: _url,
-            title: _title,
-            pendingUrl: _pendingUrl,
-            tabStatus: _tabStatus,
-            ...navigation
-          } = opened;
-          return {
-            ...navigation,
-            message: 'Expected page condition satisfied',
-            actionStatus: state.actionStatus,
-            expectation,
-            ...(page ? { url: page.url, title: page.title, page } : {}),
-          };
-        } catch (error) {
-          if (error instanceof BrowserCommandError)
-            throw new BrowserCommandError(error.code, error.message, {
-              ...error.details,
-              navigation: opened,
-            });
-          throw error;
-        }
+        state.phase = 'expect';
+        const expectation = await this.invoke(
+          session,
+          'chrome_wait_for',
+          { tabId: opened.tabId, frameId: 0, condition: command.expect, timeoutMs: waitBudget() },
+          signal,
+        );
+        state.expectation = expectation;
+        state.phase = 'scan';
+        const page = command.scan
+          ? await this.scan(session, signal, {
+              limit: command.limit,
+              text: command.text,
+              frameId: 0,
+              selector: command.selector,
+              find: command.find,
+            })
+          : undefined;
+        // tabs.create/update snapshots may still describe the previous document.
+        // Only a completed scan supplies current page metadata; commit stays historical.
+        const {
+          url: _url,
+          title: _title,
+          pendingUrl: _pendingUrl,
+          tabStatus: _tabStatus,
+          ...navigation
+        } = opened;
+        return {
+          ...navigation,
+          message: 'Expected page condition satisfied',
+          actionStatus: state.actionStatus,
+          expectation,
+          ...(page ? { url: page.url, title: page.title, page } : {}),
+        };
       }
       case 'scan':
         return this.scan(session, signal, {
@@ -1016,7 +1044,7 @@ export class BrowserCommandService {
           state.expectation = expectation;
         }
         state.phase = 'scan';
-        const page = command.scan ? await this.scan(session, signal) : undefined;
+        const page = command.scan ? await this.rescan(session, signal, command) : undefined;
         const changes =
           before && page && session.observation
             ? summarizeScanChanges(before, session.observation, command.changesOnly)
@@ -1039,7 +1067,6 @@ export class BrowserCommandService {
                     truncated: page.truncated,
                     errors: page.errors,
                     scope: page.scope,
-                    match: page.match,
                     ...(page.truncated || page.errors.length
                       ? { next: 'Use find or scan for full current targets.' }
                       : {}),
@@ -1065,7 +1092,10 @@ export class BrowserCommandService {
           signal,
         );
         state.phase = 'scan';
-        return { observed, ...(command.scan ? { page: await this.scan(session, signal) } : {}) };
+        return {
+          observed,
+          ...(command.scan ? { page: await this.rescan(session, signal, command) } : {}),
+        };
       }
       case 'eval': {
         const tabId = this.target(session);

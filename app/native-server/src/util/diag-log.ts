@@ -138,7 +138,8 @@ function withLogLock(
     );
     failure = action();
   } catch (error) {
-    addFailure(error);
+    // Preserve the write errno. A later close/unlock error must never cause a second append.
+    failure = error instanceof Error ? error : new Error(String(error));
   } finally {
     if (descriptor !== undefined) {
       try {
@@ -336,7 +337,7 @@ function verifyPathRenameable(filePath: string): Error | undefined {
  * Write one record. Returns the error when the write failed so callers that must
  * surface the failure (startup, doctor) can act on it instead of silently losing logs.
  */
-export function log(level: LogLevel, fields: LogFields): Error | undefined {
+export function log(level: LogLevel, fields: LogFields, reportFailure = true): Error | undefined {
   const record: LogRecord = {
     ts: new Date().toISOString(),
     level,
@@ -411,7 +412,7 @@ export function log(level: LogLevel, fields: LogFields): Error | undefined {
   } catch (error) {
     const failure = error instanceof Error ? error : new Error(String(error));
     // Report once per process to stderr; the native messaging protocol owns stdout.
-    if (!failureReported) {
+    if (reportFailure && !failureReported) {
       failureReported = true;
       process.stderr.write(`[aieasybrowser] log write failed (${target}): ${failure.message}\n`);
     }

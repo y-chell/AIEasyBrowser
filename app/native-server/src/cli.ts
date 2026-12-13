@@ -151,8 +151,9 @@ async function main() {
     const response = browserFailure(
       error instanceof BrowserCommandError ? error.code : 'INVALID_ARGUMENT',
       error instanceof Error ? error.message : String(error),
+      error instanceof BrowserCommandError ? error.details : undefined,
     );
-    recordRejectedUsage(program, response);
+    await recordRejectedUsage(program, response);
     process.stdout.write(`${JSON.stringify(response)}\n`);
     process.exitCode = browserExitCode(response);
   }

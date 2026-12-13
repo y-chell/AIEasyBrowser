@@ -23,6 +23,50 @@ function cli(args: string[]) {
 
 describe('actual CLI entrypoint usage capture', () => {
   test.each([
+    [
+      [
+        'open',
+        'https://fixture.test/',
+        '--expect-text',
+        'Ready',
+        '--limit',
+        '45',
+        '--text',
+        '2400',
+      ],
+      '--text',
+      2400,
+      'text blocks',
+      [0, 80],
+    ],
+    [['act', '[{"op":"click","ref":"r"}]', '--limit', '0'], '--limit', 0, 'controls', [1, 200]],
+    [
+      ['find', 'Private', '--text', 'x'.repeat(100)],
+      '--text',
+      'x'.repeat(80),
+      'text blocks',
+      [0, 80],
+    ],
+  ] as const)(
+    'reports the unit, bounds and a repair hint for %j',
+    (args, parameter, received, unit, range) => {
+      const result = cli([...args]);
+      expect(result.status).toBe(2);
+      const response = JSON.parse(result.stdout);
+      expect(response).toMatchObject({
+        requestId: expect.any(String),
+        actionStatus: 'not_started',
+        error: {
+          code: 'INVALID_ARGUMENT',
+          details: { parameter, received, unit, range, hint: expect.stringContaining(parameter) },
+        },
+      });
+      const rows = readUsage().records.filter((row) => row.requestId === response.requestId);
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toMatch(/fixture\.test|Private|xxxxxxxx|received|hint/);
+    },
+  );
+  test.each([
     ['scan', '--limit', 'invalid'],
     ['call', 'chrome_health', '{invalid}'],
   ])('returns one JSON rejection and records %j before connecting', (...args) => {

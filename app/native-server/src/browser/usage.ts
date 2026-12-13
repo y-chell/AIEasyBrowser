@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { TOOL_SCHEMAS } from 'aieasybrowser-shared';
 import { z } from 'zod';
-import { BRIDGE_VERSION } from '../constant';
-import { logger } from '../util/diag-log';
+import { BRIDGE_VERSION, getBridgeAuthHeaders } from '../constant';
+import { getActiveLogDir, log } from '../util/diag-log';
 import type { BrowserCommandResponse } from './protocol';
 
 export const usageSourceSchema = z.enum(['live', 'test']);
@@ -32,9 +32,17 @@ const operations = new Set([
   ...TOOL_SCHEMAS.map((tool) => `call:${tool.name}`),
 ]);
 
+function directoryHash(value: string) {
+  const directory = path.resolve(value);
+  return digest(process.platform === 'win32' ? directory.toLowerCase() : directory);
+}
+
+export function usageLogId() {
+  return directoryHash(getActiveLogDir());
+}
+
 export function usageScope(session: string, endpoint: string, cwd = process.cwd()) {
-  const directory = path.resolve(cwd);
-  const workspace = digest(process.platform === 'win32' ? directory.toLowerCase() : directory);
+  const workspace = directoryHash(cwd);
   return { workspace, session: digest(`${workspace}\0${endpoint}\0${session}`) };
 }
 
@@ -113,7 +121,7 @@ function outputWasTruncated(
   }
 }
 
-export function recordUsage(
+export async function recordUsage(
   payload: Record<string, unknown>,
   response: BrowserCommandResponse,
   context: {
@@ -124,7 +132,7 @@ export function recordUsage(
     outputBytes: number;
     commandName?: string;
   },
-): void {
+): Promise<void> {
   const operation =
     payload.command === 'call'
       ? `call:${payload.tool}`
@@ -172,5 +180,33 @@ export function recordUsage(
     outputTruncated: outputWasTruncated(payload, response, result) ? true : undefined,
     checkRequested: payload.expect !== undefined || payload.command === 'wait',
   });
-  logger.info(record);
+  const failure = log('info', record, false) as NodeJS.ErrnoException | undefined;
+  if (!failure) return;
+
+  // A restricted CLI may read the shared log but cannot create its lock. Only the
+  // validated metadata goes to the same loopback bridge, never the original command.
+  let reason = failure.message;
+  if (
+    context.endpoint !== 'invalid' &&
+    ['EPERM', 'EACCES', 'EROFS', 'ERR_ACCESS_DENIED'].includes(failure.code ?? '')
+  ) {
+    try {
+      const saved = await fetch(new URL('/usage', context.endpoint), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-aieasybrowser-log-id': usageLogId(),
+          ...getBridgeAuthHeaders(),
+        },
+        body: JSON.stringify(record),
+        redirect: 'error',
+        signal: AbortSignal.timeout(1000),
+      });
+      if (saved.status === 204) return;
+      reason += `; bridge usage HTTP ${saved.status}`;
+    } catch (error) {
+      reason += `; bridge usage ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  process.stderr.write(`[aieasybrowser] log write failed: ${reason}; command result unchanged\n`);
 }

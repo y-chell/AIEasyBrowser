@@ -51,11 +51,15 @@ async function runScanFeedback() {
         findRef(matching.result.elements, 'native-choice'),
         'next',
         '--changes',
+        '--limit',
+        '100',
         '--expect',
         JSON.stringify({ kind: 'javascript', predicate: 'window.nativeModel === "next"' }),
       ]);
       assert.equal(selectedVersion.result.expectation.passed, true);
       assert.equal(selectedVersion.result.page, undefined);
+      assert.equal(selectedVersion.result.changes.scopeChanged, true);
+      assert.equal(selectedVersion.result.changes.elements.appeared.count, 0);
       const changedVersion = selectedVersion.result.changes.elements.updated.samples[0];
       assert.equal(changedVersion.fields.selectedOption.after.value, 'next');
       assert.equal(changedVersion.fields.options.valuesOmitted, true);

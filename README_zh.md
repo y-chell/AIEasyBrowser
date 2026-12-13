@@ -182,7 +182,9 @@ aieasybrowser --session demo act '[{"op":"fill","ref":"<field>","value":"示例"
 
 `find [名称]` 在元素数量限制之前筛选控件。名称匹配显示文字、标签或占位符，`--exact` 要求名称完整匹配；`--role` 精确匹配角色，`--context` 匹配附近字段标签、条目标题或首个行标题/单元格中的部分文字。各条件同时满足，忽略大小写、全半角及连续空白，不搜索输入值。至少提供名称、角色、上下文之一。默认搜索可读 frame，每次最多返回 8 个控件（`--limit 1..200`）和 3 条参考文本。可用 `--frame`、`--selector` 限定范围。`open --find <名称>` 需配合就绪检查，沿用 `open` 的顶层扫描预算。
 
-`match.status` 的 `none`、`unique`、`multiple`、`incomplete` 分别表示当前范围内未匹配、唯一匹配、多项匹配、证据不足。`matchedAtLeast` 是下界。只返回一项不代表唯一，文本预算耗尽也不代表控件查找不完整。查找不会点击，未匹配时 `ok:true` 仅表示查找执行成功。动作和等待重扫沿用筛选，改名的控件可能不再匹配；新弹窗、其他控件或表格用不带筛选的 `scan` 查看。`use` 和 `open` 重新设置扫描范围与预算。
+`match.status` 的 `none`、`unique`、`multiple`、`incomplete` 分别表示当前范围内未匹配、唯一匹配、多项匹配、证据不足。`matchedAtLeast` 是下界。只返回一项不代表唯一，文本预算耗尽也不代表控件查找不完整。查找不会点击，未匹配时 `ok:true` 仅表示查找执行成功。`find` 和 `open --find` 的筛选、frame、容器和数量限制只用于本次查找。随后的动作和等待默认重扫整页，因此点击链接后就能直接拿到新表单的控件。
+
+`--limit` 按控件计数（1..200），`--text` 按文本块计数（0..80），`0` 表示不返回文本。`scan` 和 `open --expect` 默认返回最多 40 个控件、10 个文本块，`find` 默认 8 个控件、3 个文本块。`act`、`click`、`fill`、`select`、`press` 和 `wait` 均支持这两个参数，只覆盖本次重扫。未指定时沿用普通扫描设置，查找后恢复为 40 和 10。`--no-scan` 跳过重扫。数值越界时返回 `INVALID_ARGUMENT` 和 `actionStatus:"not_started"`，`error.details` 中的 `parameter`、`received`、`unit`、`range` 和 `hint` 给出参数名、传入值、单位、范围和修改示例。
 
 `--expect-text` 等价于 `--expect '{"kind":"text","text":"..."}'`，二选一。避免使用操作前已经存在的文字；涉及特定行或账号时，用只读条件验证对应元素。动作默认返回完整扫描及变化。`--changes` 仍重扫，但只返回 `observation`（快照、范围、截断和错误等）、`changes` 和已请求的验证或截图，不重复输出整个页面和下拉选项数组。新增或更新样本的 ref 可直接使用。只需验证时用 `--no-scan`，它不产生新 ref，不能与 `--changes` 同用。遇到过期引用或已执行动作后的验证失败时，查看 `error.details.recovery` 的目标及下一步；`doNotReplay:true` 时只观察，不重放。
 
@@ -210,7 +212,7 @@ aieasybrowser --session research open 'https://github.com/y-chell/AIEasyBrowser'
 
 `act` 一次最多执行 100 个 `click`、`fill`、`select`、`press`，只在末尾检查和扫描，遇到失败立即停止并返回已完成数量。适合批量填写或点击目标稳定的一组控件；页面导航、重建控件或必须读取上一步结果时，分段执行。文件上传由 CDP 选择文件并由浏览器发出事件，不再额外重发 `input`/`change`。返回的 `inputState` 和 `fileCount` 是操作后控件的当前状态：站点接收文件后清空或移除控件并不证明上传失败，须检查站点上传结果。
 
-动作成功并完成重扫后，还会返回 `changes`，复用上次扫描和新扫描比较，不增加浏览器调用或等待。摘要包含观察到的元素出现、消失、状态改变、文本变化和文档变化，每类给出数量及最多 5 个样本。当前元素使用新 ref，消失元素不附可操作 ref。`basis:"last_scan"` 表示变化可能包含上次扫描以来的页面后台更新，不能全部归因于这次动作；`observedOnly:true` 表示只比较扫描结果，`partial:true` 表示至少一侧存在截断或错误。没有观察到变化不等于动作失败，有变化也不能替代 `--expect`。两次扫描之间闪现又消失的提示不会被捕获；`--no-scan` 不返回摘要。
+动作成功并完成重扫后，还会返回 `changes`，复用上次扫描和新扫描比较，不增加浏览器调用或等待。摘要包含观察到的元素出现、消失、状态改变、文本变化和文档变化，每类给出数量及最多 5 个样本。当前元素使用新 ref，消失元素不附可操作 ref。`basis:"last_scan"` 表示变化可能包含上次扫描以来的页面后台更新，不能全部归因于这次动作。`observedOnly:true` 表示只比较扫描结果，`partial:true` 表示有截断、错误或扫描范围、数量限制发生变化。`scopeChanged:true` 时，对覆盖范围有变化的项目不报告新增或消失，仍会报告两次都观察到的控件状态变化。没有观察到变化不等于动作失败，有变化也不能替代 `--expect`。两次扫描之间闪现又消失的提示不会被捕获。`--no-scan` 不返回摘要。
 
 扫描遗漏已匹配的元素或文本时，`scanHints` 最多列出 5 个受影响的 frame，提供已返回数量、`matchedAtLeast` 匹配数量下界，以及保留局部范围且不超出预算上限的 `nextScan` 请求。把其中的 frame 和预算用于下一次 `scan`；扩大预算后仍截断时，用 `--selector` 限定已知的唯一容器或调用 `chrome_query_elements`。数量仅描述本次扫描的 DOM 范围，不代表分页数据总量。
 
@@ -334,7 +336,7 @@ aieasybrowser insights --source test
 
 `feedback` 接受 JSON、`@file` 或 `@-`。必填 `goal`（最多 500 字符）、`problem`（最多 2000 字符）、`outcome`（`completed`、`partial`、`blocked`、`abandoned`）；可选 `workaround`（最多 2000 字符）、`category`（`interaction`、`discovery`、`output`、`latency`、`connection`、`documentation`、`other`）和 `requestId`。反馈无需连接浏览器，保留同一工作目录、桥接地址、`--session` 和来源最近 24 小时内至多 50 次调用。超限时依次优先保留指定 `requestId`、失败调用、这些调用前后各两条上下文，再用最近调用填满余额；失败过多时优先较新的失败。指定 ID 必须存在，证据也会包含该调用之后的恢复过程。没有调用记录时仍保存反馈并返回警告。反馈正文由 agent 主动提供，应描述目标、实际困难和绕过方法，避免复制私密内容。
 
-数据统一位于 Windows 的 `%LOCALAPPDATA%\aieasybrowser\logs`、macOS 的 `~/Library/Logs/aieasybrowser`、Linux 的 `$XDG_STATE_HOME/aieasybrowser/logs`（未设置时为 `~/.local/state/aieasybrowser/logs`）。`AIEASYBROWSER_LOG_DIR` 可覆盖此位置，CLI 和 Bridge 应使用同一目录。自动记录复用 `native-server.log`，单文件上限 5 MiB，最多保留当前文件和 5 个归档。主动反馈放在 `feedback/<UUID>.json`，包含独立证据快照，重启、构建和日志轮换不删除它；临时写入未完成的文件不会被当成成功反馈。只保存在本机，不自动上传 GitHub，也不写入其他项目的 plan。自动日志写入失败会在 stderr 明确提示，不改变已执行浏览器动作的结果，也不会因此重试动作；主动反馈保存失败则返回错误。
+数据统一位于 Windows 的 `%LOCALAPPDATA%\aieasybrowser\logs`、macOS 的 `~/Library/Logs/aieasybrowser`、Linux 的 `$XDG_STATE_HOME/aieasybrowser/logs`（未设置时为 `~/.local/state/aieasybrowser/logs`）。`AIEASYBROWSER_LOG_DIR` 可覆盖此位置，CLI 和 Bridge 应使用同一目录。自动记录复用 `native-server.log`，单文件上限 5 MiB，最多保留当前文件和 5 个归档。CLI 写日志遇到权限拒绝时，只将脱敏统计交给使用相同日志目录的本机 Bridge 写入，参数解析失败也会记录。主动反馈放在 `feedback/<UUID>.json`，包含独立证据快照，重启、构建和日志轮换不删除它。临时写入未完成的文件不会被当成成功反馈。只保存在本机，不自动上传 GitHub，也不写入其他项目的 plan。自动日志写入失败会在 stderr 明确提示，不改变已执行浏览器动作的结果，也不会因此重试动作。主动反馈保存失败则返回错误。
 
 汇总按操作、错误码、失败阶段和动作执行状态合并调用问题；提供 `requestId` 的反馈按类别和关联调用的失败/截断特征分组，其他反馈按类别及归一化后的相同描述分组。报告包含按版本和操作拆分的失败率及调用分母，并汇总各反馈类别的数量。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
 

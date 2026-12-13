@@ -184,6 +184,86 @@ describe('agent discovery and result projections', () => {
       'chrome_wait_for',
       'chrome_scan_compact',
     ]);
+    const wait = { command: 'wait', condition: { kind: 'text', text: 'Ready' } };
+    expect(await run({ ...wait, text: 0 })).toMatchObject({
+      ok: true,
+      result: { page: { text: [] } },
+    });
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({ maxElements: 40, maxTextBlocks: 0 });
+    expect(send.mock.calls.at(-1)?.[0].args).not.toHaveProperty('find');
+    await run(wait);
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({ maxElements: 40, maxTextBlocks: 10 });
+  });
+  test.each([
+    [
+      { command: 'open', url: 'https://fixture.test', text: 2400 },
+      '--text',
+      2400,
+      'text blocks',
+      [0, 80],
+    ],
+    [
+      { command: 'act', actions: [{ op: 'click', ref: 'ref' }], limit: 0 },
+      '--limit',
+      0,
+      'controls',
+      [1, 200],
+    ],
+    [{ command: 'scan', text: { private: 'discard' } }, '--text', null, 'text blocks', [0, 80]],
+  ] as const)(
+    'rejects invalid budgets before any browser interaction: %j',
+    async (command, parameter, received, unit, range) => {
+      const response = await run(command);
+      expect(response).toMatchObject({
+        actionStatus: 'not_started',
+        error: {
+          code: 'INVALID_ARGUMENT',
+          details: { parameter, received, unit, range, hint: expect.stringContaining(parameter) },
+        },
+      });
+      expect(JSON.stringify(response)).not.toContain('discard');
+      expect(send).not.toHaveBeenCalled();
+    },
+  );
+  test('a scoped find does not constrain navigation feedback or later waits', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const selector = '#old-list';
+    const condition = { kind: 'text', text: 'Ready' };
+    send.mockImplementation(async (p) => {
+      if (p.name !== 'chrome_scan_compact') return defaultReply(p);
+      if (p.args.find)
+        return success({ ...scanFixture(7, 'old'), find, scope: { selector, frameId: 0 } });
+      const fixture = scanFixture(7, 'new');
+      fixture.frames[0].elements[0].text = 'Subject';
+      return success(fixture);
+    });
+    const lookup = { command: 'scan', find, selector, limit: 1, text: 0 };
+    const ref = ((await run(lookup)).result as any).elements[0].ref;
+    const action = await run({
+      command: 'act',
+      actions: [{ op: 'click', ref }],
+      expect: condition,
+      limit: 45,
+      text: 40,
+    });
+    expect(action).toMatchObject({
+      ok: true,
+      result: {
+        completed: 1,
+        page: { elements: [{ text: 'Subject' }] },
+        changes: { scopeChanged: true, partial: true, documentsChanged: [0] },
+      },
+    });
+    const scan = send.mock.calls.at(-1)?.[0].args;
+    expect(scan).toMatchObject({ maxElements: 45, maxTextBlocks: 40 });
+    expect(scan).not.toHaveProperty('find');
+    expect(scan).not.toHaveProperty('selector');
+    await run(lookup);
+    await run({ command: 'wait', condition });
+    const waited = send.mock.calls.at(-1)?.[0].args;
+    expect(waited).toMatchObject({ maxElements: 40, maxTextBlocks: 10 });
+    expect(waited).not.toHaveProperty('find');
+    expect(waited).not.toHaveProperty('selector');
   });
   test('does not mint refs if the extension ignored a find filter', async () => {
     const ref = await selectedScan();
@@ -228,6 +308,12 @@ describe('agent discovery and result projections', () => {
     );
     const before = (await run({ command: 'scan', find, frameId: 5 })).result as any;
     fixture.frames[0].elements[0].attrs.hasValue = true;
+    fixture.frames[0].elements.push({
+      ...fixture.frames[0].elements[0],
+      ref: 'ref_2',
+      text: 'Unfiltered',
+    });
+    fixture.frames.push(scanFixture(7).frames[0]);
     fixture.frames[0].textBlocks = [{ tag: 'p', text: 'Saved' }];
     send.mockClear();
     const actions = [{ op: 'fill', ref: before.elements[0].ref, value: 'private' }];
@@ -247,8 +333,14 @@ describe('agent discovery and result projections', () => {
       result: {
         completed: 1,
         expectation: { passed: true },
-        observation: { truncated: false, match: { filter: find } },
-        changes: { text: { appeared: { samples: [{ text: 'Saved' }] } } },
+        observation: { truncated: false },
+        changes: {
+          partial: true,
+          scopeChanged: true,
+          documentsChanged: [],
+          elements: { appeared: { count: 0 }, disappeared: { count: 0 } },
+          text: { appeared: { samples: [{ text: 'Saved' }] } },
+        },
       },
     });
     expect(r.result).not.toHaveProperty('page');
@@ -262,7 +354,9 @@ describe('agent discovery and result projections', () => {
       context: { documentId: 'child' },
       args: { frameId: 5, ref: 'ref_1' },
     });
-    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({ frameId: 5, find });
+    expect(send.mock.calls.at(-1)?.[0].args?.frameId).toBeUndefined();
+    expect(send.mock.calls.at(-1)?.[0].args).not.toHaveProperty('find');
+    expect(r.result).not.toHaveProperty('observation.match');
     const sample = (r.result as any).changes.elements.updated.samples[0];
     expect(sample).toMatchObject({ text: 'Search', fields: { hasValue: { after: true } } });
     expect((await run({ command: 'act', actions })).error?.code).toBe('STALE_REF');
@@ -1052,6 +1146,59 @@ describe('named CLI browser workflows', () => {
       ).toHaveLength(1);
     },
   );
+  test.each([
+    ['expect', 'chrome_wait_for'],
+    ['scan', 'chrome_scan_compact'],
+  ])('a command deadline during open %s retains the confirmed navigation', async (phase, tool) => {
+    const controller = new AbortController();
+    send.mockImplementation(async (payload) => {
+      if (payload.name === tool)
+        controller.abort(new BrowserCommandError('TIMEOUT', 'deadline fixture'));
+      return defaultReply(payload);
+    });
+    const response = await run(
+      { command: 'open', url: 'https://fixture.test/new', expect: { kind: 'text', text: 'Ready' } },
+      controller.signal,
+    );
+    expect(response).toMatchObject({
+      ok: false,
+      phase,
+      actionStatus: 'completed',
+      completed: 1,
+      error: {
+        code: 'TIMEOUT',
+        message: 'deadline fixture',
+        details: {
+          navigation: { tabId: 20, navigationStatus: 'committed' },
+          recovery: { tabId: 20, doNotReplay: true, next: { command: 'scan' } },
+        },
+      },
+    });
+    expect(response).not.toHaveProperty('navigation');
+    expect(send.mock.calls.filter(([payload]) => payload.name === 'chrome_navigate')).toHaveLength(
+      1,
+    );
+  });
+  test('a deadline before the navigation result does not claim a confirmed target', async () => {
+    const controller = new AbortController();
+    send.mockImplementationOnce(async (payload) => {
+      controller.abort(new BrowserCommandError('TIMEOUT', 'deadline fixture'));
+      return defaultReply(payload);
+    });
+    const response = await run(
+      { command: 'open', url: 'https://fixture.test/new', expect: { kind: 'text', text: 'Ready' } },
+      controller.signal,
+    );
+    expect(response).toMatchObject({
+      ok: false,
+      phase: 'open',
+      actionStatus: 'unknown',
+      completed: 0,
+      error: { code: 'TIMEOUT' },
+    });
+    expect(response).not.toHaveProperty('error.details.navigation');
+    expect(send).toHaveBeenCalledTimes(1);
+  });
   test('a commit timeout retains a newly created tab without retrying navigation', async () => {
     send.mockResolvedValueOnce(
       success({
@@ -1376,6 +1523,34 @@ describe('named CLI browser workflows', () => {
       result: { page: { scope: { selector: 'main', frameId: 0 } } },
     });
     expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({ selector: 'main', maxElements: 3 });
+    const nextRef = (
+      await run({ command: 'wait', condition: { kind: 'text', text: 'ready' }, text: 0 })
+    ).result as any;
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({
+      selector: 'main',
+      maxElements: 3,
+      maxTextBlocks: 0,
+    });
+    const action = await run({
+      command: 'act',
+      actions: [{ op: 'click', ref: nextRef.page.elements[0].ref }],
+      limit: 200,
+      changesOnly: true,
+    });
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({
+      selector: 'main',
+      maxElements: 200,
+      maxTextBlocks: 10,
+    });
+    expect(action.result).toMatchObject({
+      changes: { scopeChanged: true, partial: true, text: { appeared: { count: 0 } } },
+    });
+    await run({ command: 'wait', condition: { kind: 'text', text: 'ready' } });
+    expect(send.mock.calls.at(-1)?.[0].args).toMatchObject({
+      selector: 'main',
+      maxElements: 3,
+      maxTextBlocks: 10,
+    });
     expect((await run({ command: 'scan' })).result).not.toHaveProperty('scope');
     expect(send.mock.calls.at(-1)?.[0].args).not.toHaveProperty('selector');
   });

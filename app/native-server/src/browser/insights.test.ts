@@ -57,9 +57,9 @@ afterEach(() => {
 });
 
 describe('automatic CLI usage metadata', () => {
-  test('records output size, truncation and action result without task content or paths', () => {
+  test('records output size, truncation and action result without task content or paths', async () => {
     const requestId = randomUUID();
-    recordUsage(
+    await recordUsage(
       { command: 'act', actions: [{ value: 'FORM_SECRET' }], expect: { text: 'PAGE_SECRET' } },
       {
         ok: true,
@@ -102,8 +102,8 @@ describe('automatic CLI usage metadata', () => {
       }),
     ]);
   });
-  test('does not interpret arbitrary page data as usage fields or log unknown tool names', () => {
-    recordUsage(
+  test('does not interpret arbitrary page data as usage fields or log unknown tool names', async () => {
+    await recordUsage(
       { command: 'call', tool: 'PRIVATE_TOOL' },
       { ok: true, result: { truncated: true, page: { truncated: true } } },
       {
@@ -170,8 +170,8 @@ describe('automatic CLI usage metadata', () => {
       { ok: true, result: { truncated: true, nextAfter: 1 } },
       false,
     ],
-  ])('records only a tool output byte cap: %s', (_name, payload, response, capped) => {
-    recordUsage(payload, response, {
+  ])('records only a tool output byte cap: %s', async (_name, payload, response, capped) => {
+    await recordUsage(payload, response, {
       session: 'fixture',
       endpoint: 'endpoint',
       source: 'test',
@@ -186,8 +186,8 @@ describe('automatic CLI usage metadata', () => {
     expect(findings.some((item) => item.kind === 'scan_truncated')).toBe(false);
     expect(findings.some((item) => item.kind === 'output_truncated')).toBe(capped);
   });
-  test('distinguishes a high-level click from an act batch without storing its ref', () => {
-    recordUsage(
+  test('distinguishes a high-level click from an act batch without storing its ref', async () => {
+    await recordUsage(
       { command: 'act', actions: [{ op: 'click', ref: 'PRIVATE_REF' }] },
       { ok: true, result: {} },
       {

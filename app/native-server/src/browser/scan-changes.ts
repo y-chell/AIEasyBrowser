@@ -1,4 +1,7 @@
+import type { ScanOptions } from './protocol';
+
 export interface ScanObservation {
+  options: ScanOptions;
   page: {
     snapshot: string;
     url?: unknown;
@@ -29,9 +32,20 @@ export function summarizeScanChanges(
   after: ScanObservation,
   compact = false,
 ) {
+  // Only compare one-sided observations when the two scans can see the same items.
+  const rootChanged = before.options.selector !== after.options.selector;
+  const frameChanged = before.options.frameId !== after.options.frameId;
+  const controlsChanged =
+    Boolean(before.options.find) || rootChanged || before.options.limit !== after.options.limit;
+  const textChanged = rootChanged || before.options.text !== after.options.text;
+  const scopeChanged = frameChanged || controlsChanged || textChanged;
   const documentsChanged = [
     ...new Set([...before.documents.keys(), ...after.documents.keys()]),
-  ].filter((id) => before.documents.get(id) !== after.documents.get(id));
+  ].filter(
+    (id) =>
+      (!frameChanged || (before.documents.has(id) && after.documents.has(id))) &&
+      before.documents.get(id) !== after.documents.get(id),
+  );
   const comparable = (id: unknown) =>
     typeof id === 'number' &&
     before.documents.has(id) &&
@@ -58,8 +72,9 @@ export function summarizeScanChanges(
   };
   for (const [key, element] of current) {
     const old = previous.get(key);
-    if (!old) appeared.push(brief(element));
-    else {
+    if (!old) {
+      if (!controlsChanged) appeared.push(brief(element));
+    } else {
       const fields: Record<string, unknown> = {};
       for (const field of new Set([...Object.keys(old), ...Object.keys(element)])) {
         if (field === 'ref' || field === 'frameId') continue;
@@ -79,9 +94,10 @@ export function summarizeScanChanges(
     }
   }
   for (const [key, element] of previous) {
-    if (!current.has(key)) disappeared.push(brief(withoutRef(element)));
+    if (!controlsChanged && !current.has(key)) disappeared.push(brief(withoutRef(element)));
   }
   const textDifference = (left: ScanObservation, right: ScanObservation) => {
+    if (textChanged) return [];
     // Keep multiplicity: two identical notices in one frame are two observations.
     const remaining = new Map<string, number>();
     for (const block of right.page.text) {
@@ -101,7 +117,9 @@ export function summarizeScanChanges(
     fromSnapshot: before.page.snapshot,
     toSnapshot: after.page.snapshot,
     observedOnly: true,
+    ...(scopeChanged ? { scopeChanged: true } : {}),
     partial:
+      scopeChanged ||
       before.page.truncated ||
       after.page.truncated ||
       before.page.errors.length > 0 ||

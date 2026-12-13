@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { BRIDGE_ENV } from '../constant';
+import { BRIDGE_ENV, BRIDGE_VERSION } from '../constant';
+import { usageLogId, usageScope } from '../browser/usage';
+import { readUsage, readUsageEvidence } from '../browser/insights';
+import { logger } from '../util/diag-log';
 import type { NativeMessagingHost } from '../native-messaging-host';
 import { Server } from './index';
 
@@ -60,6 +64,75 @@ const post = (
     payload,
     remoteAddress,
   });
+
+describe('local CLI usage delivery', () => {
+  const record = {
+    event: 'usage.command',
+    ts: new Date().toISOString(),
+    ...usageScope('fixture', 'http://127.0.0.1:12307/browser'),
+    tool: 'open',
+    version: BRIDGE_VERSION,
+    source: 'test',
+    ok: false,
+    code: 'INVALID_ARGUMENT',
+    actionStatus: 'not_started',
+    durationMs: 0,
+    outputBytes: 123,
+    truncated: false,
+    checkRequested: false,
+  };
+  const submit = (payload: unknown, headers: Record<string, string> = {}) =>
+    server.getInstance().inject({
+      method: 'POST',
+      url: '/usage',
+      payload,
+      headers: { host: '127.0.0.1:12307', 'x-aieasybrowser-log-id': usageLogId(), ...headers },
+    });
+
+  test('retains rejected CLI requests for insights without running any browser command', async () => {
+    const requestId = randomUUID();
+    const response = await submit({ ...record, requestId });
+    expect(response.statusCode).toBe(204);
+    expect(readUsageEvidence(requestId).command).toMatchObject({
+      ...record,
+      requestId,
+      ts: expect.any(String),
+    });
+    expect(send).not.toHaveBeenCalled();
+  });
+  test('rejects raw inputs, invalid values, different directories, and forbidden callers', async () => {
+    const row = { ...record, requestId: randomUUID() };
+    const before = readUsage().records;
+    for (const extra of [
+      { message: 'PRIVATE' },
+      { event: 'command.done' },
+      { workspace: 'a path' },
+      { tool: 'PRIVATE' },
+    ]) {
+      expect((await submit({ ...row, ...extra })).statusCode).toBe(400);
+    }
+    expect((await submit({ ...row, extra: 'x'.repeat(2048) })).statusCode).toBe(413);
+    expect((await submit(row, { 'x-aieasybrowser-log-id': 'wrong' })).statusCode).toBe(409);
+    expect((await submit(row, { origin: 'https://fixture.test' })).statusCode).toBe(403);
+    expect(readUsage().records).toEqual(before);
+    expect(send).not.toHaveBeenCalled();
+  });
+  test('requires configured authorization and acknowledges only a successful log write', async () => {
+    await server.getInstance().close();
+    process.env[BRIDGE_ENV.AUTH_TOKEN] = 'fixture-local-token';
+    server = new Server();
+    const row = { ...record, requestId: randomUUID() };
+    expect((await submit(row)).statusCode).toBe(401);
+    const log = jest.spyOn(logger, 'info').mockReturnValueOnce(new Error('denied'));
+    try {
+      const response = await submit(row, { authorization: 'Bearer fixture-local-token' });
+      expect(response.statusCode).toBe(500);
+      expect(response.json()).toEqual({ code: 'LOG_WRITE_FAILED' });
+    } finally {
+      log.mockRestore();
+    }
+  });
+});
 
 describe('direct browser HTTP route', () => {
   test.each([

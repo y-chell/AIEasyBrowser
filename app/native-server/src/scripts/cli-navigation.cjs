@@ -96,9 +96,52 @@ async function runNavigation() {
       assert.equal(failure.phase, 'expect');
       assert.equal(failure.actionStatus, 'completed');
       assert.equal(failure.completed, 1);
-      assert.equal(failure.error.details.navigation.tabId, first.tabId);
+      assert.equal(failure.error.details?.navigation?.tabId, first.tabId, JSON.stringify(failure));
+      assert.equal(failure.error.details.recovery.doNotReplay, true);
       assert.equal(ok(['session']).result.tabId, first.tabId);
       assert.equal(evaluate('return navigationGeneration'), generation + 3);
+      const lookup = ok([
+        'find',
+        'New form',
+        '--role',
+        'link',
+        '--exact',
+        '--selector',
+        'nav',
+        '--limit',
+        '1',
+        '--text',
+        '0',
+      ]).result;
+      assert.equal(lookup.match.status, 'unique');
+      assert.deepEqual(lookup.text, []);
+      const openedForm = ok([
+        'act',
+        JSON.stringify([{ op: 'click', ref: findRef(lookup.elements, 'new-form') }]),
+        '--expect-text',
+        'Waiting',
+        '--limit',
+        '45',
+        '--text',
+        '40',
+      ]).result;
+      assert.equal(openedForm.actionStatus, 'completed');
+      assert.equal(openedForm.completed, 1);
+      assert.equal(openedForm.page.match, undefined);
+      assert.equal(openedForm.page.scope, undefined);
+      assert.equal(openedForm.changes.scopeChanged, true);
+      assert(findRef(openedForm.page.elements, 'entry'));
+      assert(findRef(openedForm.page.elements, 'add'));
+      const waited = ok([
+        'wait',
+        JSON.stringify({ kind: 'text', text: 'Waiting' }),
+        '--limit',
+        '1',
+        '--text',
+        '0',
+      ]).result;
+      assert.equal(waited.page.elements.length, 1);
+      assert.deepEqual(waited.page.text, []);
       return {
         ok: true,
         commitBeforeReadiness: true,
@@ -109,6 +152,8 @@ async function runNavigation() {
         redirect: true,
         scopedRefs: true,
         failedCheckNotReplayed: true,
+        findToForm: true,
+        waitBudget: true,
       };
     },
     async () => {

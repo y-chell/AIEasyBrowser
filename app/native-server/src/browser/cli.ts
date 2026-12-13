@@ -5,7 +5,15 @@ import { join } from 'node:path';
 import { isIP } from 'node:net';
 import { randomUUID } from 'node:crypto';
 import { BRIDGE_VERSION, getBridgeBaseUrl, getBridgeAuthHeaders } from '../constant';
-import { BrowserCommandError, browserFailure, type BrowserCommandResponse } from './protocol';
+import {
+  BrowserCommandError,
+  browserFailure,
+  DEFAULT_SCAN_BUDGET,
+  FIND_BUDGET,
+  SCAN_LIMITS,
+  scanBudgetError,
+  type BrowserCommandResponse,
+} from './protocol';
 import { recordUsage, usageScope, usageSourceSchema, uuidSchema } from './usage';
 import {
   collectInsights,
@@ -47,6 +55,32 @@ export function parseInteger(value: string, min: number, max: number): number {
     throw new InvalidArgumentError(`Expected an integer between ${min} and ${max}`);
   }
   return number;
+}
+
+function scanBudgetOptions(command: Command, defaults?: typeof DEFAULT_SCAN_BUDGET) {
+  for (const key of ['limit', 'text'] as const) {
+    const { min, max, unit } = SCAN_LIMITS[key];
+    const argument = key === 'limit' ? 'controls' : 'blocks';
+    const note = key === 'text' ? ' (0 omits text, counts blocks rather than characters)' : '';
+    const inherited = defaults
+      ? ''
+      : `, defaults to the scan setting or ${DEFAULT_SCAN_BUDGET[key]}`;
+    command.option(
+      `--${key} <${argument}>`,
+      `Maximum ${unit} for this scan, ${min}..${max}${note}${inherited}`,
+      (value) => {
+        try {
+          return parseInteger(value, min, max);
+        } catch (error) {
+          if (!(error instanceof InvalidArgumentError)) throw error;
+          const numeric = /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value));
+          throw scanBudgetError(key, numeric ? Number(value) : value);
+        }
+      },
+      defaults?.[key],
+    );
+  }
+  return command;
 }
 
 export function readCliInput(value: string): string {
@@ -270,7 +304,10 @@ export function materializeWorkflowView(response: BrowserCommandResponse): Brows
   return { ...response, result: { ...result, view: image.result } };
 }
 
-export function recordRejectedUsage(program: Command, response: BrowserCommandResponse): void {
+export async function recordRejectedUsage(
+  program: Command,
+  response: BrowserCommandResponse,
+): Promise<void> {
   const name = program.args[0];
   if (!BROWSER_COMMAND_NAMES.has(name) || ['feedback', 'insights'].includes(name)) return;
   response.requestId ??= randomUUID();
@@ -282,7 +319,7 @@ export function recordRejectedUsage(program: Command, response: BrowserCommandRe
     } catch {
       /* No connection was attempted. */
     }
-    recordUsage(
+    await recordUsage(
       {
         command: ['click', 'fill', 'select', 'press'].includes(name) ? 'act' : name,
         tool: name === 'call' ? program.args[1] : undefined,
@@ -359,7 +396,7 @@ export function registerBrowserCommands(program: Command): void {
       const output = `${JSON.stringify(response)}\n`;
       // Usage recording cannot turn a completed browser mutation into a failed action.
       try {
-        recordUsage(payload, response, {
+        await recordUsage(payload, response, {
           session: options.session,
           endpoint,
           source: usageSourceSchema.parse(options.usageSource),
@@ -388,7 +425,7 @@ export function registerBrowserCommands(program: Command): void {
     return options.expect === undefined ? undefined : parseCliJson(options.expect);
   };
   const actionOptions = (command: Command) =>
-    command
+    scanBudgetOptions(command)
       .option('--expect <json>', 'Postcondition JSON or @file/@-')
       .option('--expect-text <text>', 'Wait for visible page text after the action')
       .option('--changes', 'Rescan but return changes instead of a full page; not with --no-scan')
@@ -399,6 +436,8 @@ export function registerBrowserCommands(program: Command): void {
       command: 'act',
       actions,
       scan: command.opts().scan,
+      limit: command.opts().limit,
+      text: command.opts().text,
       ...(command.opts().view ? { view: true } : {}),
       ...(command.opts().changes ? { changesOnly: true } : {}),
       expect: expectation(command.opts()),
@@ -424,8 +463,7 @@ export function registerBrowserCommands(program: Command): void {
         focus: Boolean(options.focus),
       }),
     );
-  program
-    .command('open <url>')
+  scanBudgetOptions(program.command('open <url>'), DEFAULT_SCAN_BUDGET)
     .description('Open/reuse a URL; --expect waits for readiness and returns a fresh scan')
     .option('--current', 'Navigate the selected tab instead of opening/reusing another tab')
     .option('--background', 'Do not activate the tab or focus its window')
@@ -437,12 +475,6 @@ export function registerBrowserCommands(program: Command): void {
     .option('--find <name>', 'Filter the post-readiness scan by control name before limiting')
     .option('--no-scan', 'Omit the scan after --expect')
     .option('--selector <css>', 'Scan one unique top-frame container after --expect')
-    .option('--limit <n>', 'Maximum elements in the post-navigation scan, 1..200', (value) =>
-      parseInteger(value, 1, 200),
-    )
-    .option('--text <n>', 'Maximum text blocks in the post-navigation scan, 0..80', (value) =>
-      parseInteger(value, 0, 80),
-    )
     .action((url, options, command) =>
       run(command, {
         command: 'open',
@@ -457,8 +489,7 @@ export function registerBrowserCommands(program: Command): void {
         text: options.text,
       }),
     );
-  program
-    .command('find [name]')
+  scanBudgetOptions(program.command('find [name]'), FIND_BUDGET)
     .description(
       'Find controls by text or label before limiting. Returns fresh refs, never clicks.',
     )
@@ -469,7 +500,6 @@ export function registerBrowserCommands(program: Command): void {
     .option('--frame <id>', 'Search one frame', (value) =>
       parseInteger(value, 0, Number.MAX_SAFE_INTEGER),
     )
-    .option('--limit <n>', 'Maximum matches, 1..200', (value) => parseInteger(value, 1, 200), 8)
     .addHelpText(
       'after',
       '\nExample: aieasybrowser --session demo find Edit --role button --context Alex --exact',
@@ -481,25 +511,12 @@ export function registerBrowserCommands(program: Command): void {
         frameId: options.frame,
         selector: options.selector,
         limit: options.limit,
-        text: 3,
+        text: options.text,
       }),
     );
-  program
-    .command('scan')
+  scanBudgetOptions(program.command('scan'), DEFAULT_SCAN_BUDGET)
     .description('Return bounded page information and versioned refs')
     .option('--selector <css>', 'Scan one unique container in --frame (default: top frame)')
-    .option(
-      '--limit <n>',
-      'Global element limit, 1..200',
-      (value) => parseInteger(value, 1, 200),
-      40,
-    )
-    .option(
-      '--text <n>',
-      'Global text block limit, 0..80',
-      (value) => parseInteger(value, 0, 80),
-      10,
-    )
     .option('--frame <id>', 'Scan one frame', (value) =>
       parseInteger(value, 0, Number.MAX_SAFE_INTEGER),
     )
@@ -616,8 +633,7 @@ export function registerBrowserCommands(program: Command): void {
         },
       ]),
     );
-  program
-    .command('wait <json>')
+  scanBudgetOptions(program.command('wait <json>'))
     .description('Wait for an explicit condition and rescan')
     .option('--frame <id>', 'Target frame', (value) =>
       parseInteger(value, 0, Number.MAX_SAFE_INTEGER),
@@ -629,6 +645,8 @@ export function registerBrowserCommands(program: Command): void {
         condition: parseCliJson(json),
         frameId: options.frame,
         scan: options.scan,
+        limit: options.limit,
+        text: options.text,
       }),
     );
   program
