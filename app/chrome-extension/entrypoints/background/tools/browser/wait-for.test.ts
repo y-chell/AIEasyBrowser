@@ -11,6 +11,7 @@ beforeEach(() => {
   vi.stubGlobal('document', { readyState: 'complete' });
   vi.stubGlobal('chrome', {
     tabs: { get: vi.fn(async (id) => ({ id, windowId: 1 })) },
+    webNavigation: { getFrame: vi.fn(async () => ({ documentId: 'new' })) },
     scripting: {
       executeScript: vi.fn(async () => {
         throw new Error('Page CSP forbids unsafe-eval');
@@ -88,6 +89,69 @@ describe('observation across document replacement', () => {
     const second = vi.mocked(computerTool.execute).mock.calls[1][0];
     expect(second).toMatchObject({ tabId: 7, frameId: 2 });
     expect(second.timeout).toBeLessThan(500);
+  });
+  const missingReceiver =
+    'wait_for failed: Could not establish connection. Receiving end does not exist.';
+  const oldFrame = { documentId: 'old' } as chrome.webNavigation.GetFrameResultDetails;
+  test.each([
+    { kind: 'text', text: 'Ready' },
+    { kind: 'element', selector: '#ready' },
+  ] as const)('reattaches a $kind wait only after the receiver document changes', async (check) => {
+    vi.useFakeTimers();
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValueOnce(oldFrame);
+    vi.mocked(computerTool.execute)
+      .mockResolvedValueOnce(createErrorResponse(missingReceiver))
+      .mockResolvedValueOnce(createStructuredToolResult({ success: true, matched: 'ready' }));
+    const pending = waitForTool.execute({
+      tabId: 7,
+      frameId: 0,
+      timeoutMs: 500,
+      pollIntervalMs: 50,
+      condition: check,
+    });
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await pending).structuredContent).toMatchObject({ success: true, matched: 'ready' });
+    expect(computerTool.execute).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(computerTool.execute).mock.calls[1][0]).toMatchObject({
+      action: 'wait',
+      tabId: 7,
+      frameId: 0,
+      timeout: 450,
+    });
+  });
+  test.each([
+    ['unchanged document', oldFrame, oldFrame, missingReceiver],
+    ['missing frame', oldFrame, null, missingReceiver],
+    ['unknown initial document', null, oldFrame, missingReceiver],
+    [
+      'other failure',
+      oldFrame,
+      { ...oldFrame, documentId: 'new' },
+      'wait_for failed: access denied',
+    ],
+  ] as const)('preserves the observation error for %s', async (_reason, before, after, message) => {
+    const getFrame = vi.mocked(chrome.webNavigation.getFrame);
+    getFrame.mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+    vi.mocked(computerTool.execute).mockResolvedValue(createErrorResponse(message));
+    const result = await waitForTool.execute({
+      tabId: 7,
+      frameId: 2,
+      condition: { kind: 'text', text: 'Ready' },
+    });
+    expect(result.content[0]).toMatchObject({ text: message });
+    expect(getFrame).toHaveBeenCalledWith({ tabId: 7, frameId: 2 });
+    expect(computerTool.execute).toHaveBeenCalledOnce();
+  });
+  test('does not rebind a ref when a redirect removes its receiver', async () => {
+    vi.mocked(chrome.webNavigation.getFrame).mockResolvedValueOnce(oldFrame);
+    vi.mocked(computerTool.execute).mockResolvedValue(createErrorResponse(missingReceiver));
+    const result = await waitForTool.execute({
+      tabId: 7,
+      frameId: 2,
+      condition: { kind: 'element', ref: 'old' },
+    });
+    expect(result.structuredContent?.code).toBe('STALE_DOCUMENT');
+    expect(computerTool.execute).toHaveBeenCalledOnce();
   });
   test('retries a JavaScript transport failure but preserves the task owner', async () => {
     vi.mocked(javascriptTool.execute).mockResolvedValueOnce({

@@ -157,6 +157,31 @@ describe('navigation request responses', () => {
     },
   );
 
+  test.each([
+    ['#/alpha', '#/beta'],
+    ['#/alpha', ''],
+    ['', '#/beta'],
+  ])('does not reuse a tab when its fragment changes from %s to %s', async (from, to) => {
+    currentTab.url = requestedUrl + from;
+    candidateTabs = [currentTab];
+    const url = requestedUrl + to;
+    const data = payload(await navigateTool.execute({ url, background: true }));
+    expect(data).toMatchObject({ navigationAction: 'navigate', requestedUrl: url, tabId: 9 });
+    expect(chrome.tabs.create).toHaveBeenCalledExactlyOnceWith({ url, windowId: 2, active: false });
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+  });
+
+  test('skips a different hash route and reuses the matching one', async () => {
+    const url = requestedUrl + '#/beta';
+    currentTab.url = url;
+    candidateTabs = [{ ...currentTab, id: 8, url: requestedUrl + '#/alpha' }, currentTab];
+    const data = payload(await navigateTool.execute({ url, background: true }));
+    expect(data).toMatchObject({ navigationAction: 'reuse', tabId: 7, url });
+    expect(chrome.tabs.get).toHaveBeenCalledExactlyOnceWith(7);
+    expect(chrome.tabs.create).not.toHaveBeenCalled();
+    expect(chrome.tabs.update).not.toHaveBeenCalled();
+  });
+
   test('does not claim to own an existing pending navigation when reusing its tab', async () => {
     currentTab.url = requestedUrl;
     currentTab.pendingUrl = 'https://fixture.test/elsewhere';

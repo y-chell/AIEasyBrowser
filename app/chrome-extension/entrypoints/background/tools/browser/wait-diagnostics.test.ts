@@ -29,7 +29,10 @@ const hiddenTimeout = {
 beforeEach(() => {
   vi.stubGlobal('chrome', {
     tabs: { get: vi.fn(async (id) => ({ id, windowId: 1 })) },
-    webNavigation: { getAllFrames: vi.fn(async () => [{ frameId: 0 }, { frameId: 2 }]) },
+    webNavigation: {
+      getFrame: vi.fn(async () => ({ documentId: 'current' })),
+      getAllFrames: vi.fn(async () => [{ frameId: 0 }, { frameId: 2 }]),
+    },
     scripting: { executeScript: vi.fn(async () => [{ result: pageVisibility }]) },
   });
   vi.spyOn(computerTool as any, 'injectContentScript').mockResolvedValue(undefined);
@@ -41,6 +44,18 @@ afterEach(() => {
 });
 
 describe('wait/assert diagnostic propagation', () => {
+  test('does not observe the active tab if the wait target closes during a redirect', async () => {
+    vi.mocked(chrome.tabs.get)
+      .mockResolvedValueOnce({ id: 7, windowId: 1 } as chrome.tabs.Tab)
+      .mockRejectedValueOnce(new Error('No tab with id: 7'));
+    const result = await waitForTool.execute({
+      tabId: 7,
+      condition: { kind: 'text', text: 'Ready' },
+    });
+    expect(result.structuredContent?.code).toBe('TARGET_CLOSED');
+    expect((computerTool as any).injectContentScript).not.toHaveBeenCalled();
+  });
+
   test('a ref hidden wait is not rewritten as clickable and succeeds on a hidden page', async () => {
     const send = vi.spyOn(computerTool as any, 'sendMessageToTab').mockResolvedValue({
       success: true,

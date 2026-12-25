@@ -328,6 +328,8 @@ class NavigateTool extends BaseBrowserToolExecutor {
           const tabHostBase = hostBase(tabUrl.host);
           if (WEB_URL_SCHEMES.has(targetUrl.protocol) && tabHostBase !== targetHostBase) continue;
           if (!WEB_URL_SCHEMES.has(targetUrl.protocol) && tabUrl.href !== targetUrl.href) continue;
+          // Reuse skips navigation, so a different fragment would leave an SPA on its old route.
+          if (tabUrl.hash !== targetUrl.hash) continue;
 
           const tabPath = normalizeComparablePath(tabUrl.pathname);
           const tabSearch = tabUrl.search || '';

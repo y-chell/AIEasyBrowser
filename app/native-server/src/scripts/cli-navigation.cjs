@@ -142,6 +142,26 @@ async function runNavigation() {
       ]).result;
       assert.equal(waited.page.elements.length, 1);
       assert.deepEqual(waited.page.text, []);
+
+      const route = fixture.origin + '/?tag=Destination';
+      const check = [
+        '--background',
+        '--expect-text',
+        'Regression Destination',
+        '--timeout',
+        '5000',
+      ];
+      const arrived = ok(['open', url + '?clientRedirect=1', '--current', ...check]).result;
+      assert.equal(arrived.tabId, first.tabId);
+      assert.equal(arrived.page.url, route + '#/alpha');
+      // Both routes have identical text. The check alone cannot prove which one was opened.
+      const beta = ok(['open', route + '#/beta', ...check]).result;
+      tabs.push(beta.tabId);
+      assert.notEqual(beta.tabId, first.tabId);
+      assert.equal(beta.page.url, route + '#/beta');
+      const same = ok(['open', route + '#/beta', ...check]).result;
+      assert.equal(same.navigationAction, 'reuse');
+      assert.equal(same.tabId, beta.tabId);
       return {
         ok: true,
         commitBeforeReadiness: true,
@@ -150,6 +170,8 @@ async function runNavigation() {
         sameUrlReload: true,
         fragment: true,
         redirect: true,
+        clientRedirect: true,
+        hashRouteReuse: true,
         scopedRefs: true,
         failedCheckNotReplayed: true,
         findToForm: true,

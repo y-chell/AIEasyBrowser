@@ -7,6 +7,7 @@
     <nav><a id="new-form" href="/?tag=Form">New form</a></nav>
     <main id="content"><p>Generation @@GENERATION@@</p></main>
     <script>
+      if (location.search === '?clientRedirect=1') location.replace('/?tag=Destination#/alpha');
       window.navigationGeneration = @@GENERATION@@;
       window.clicks = 0;
       setTimeout(() => {

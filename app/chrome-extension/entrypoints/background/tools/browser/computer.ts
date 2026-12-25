@@ -165,6 +165,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
 
     try {
       const explicit = await this.tryGetTab(args.tabId);
+      if (params.action === 'wait' && typeof args.tabId === 'number' && !explicit)
+        return createErrorResponse('TARGET_CLOSED: the requested wait tab is no longer open');
       const tab = explicit || (await this.getActiveTabOrThrowInWindow(args.windowId));
       if (!tab.id)
         return createErrorResponse(ERROR_MESSAGES.TAB_NOT_FOUND + ': Active tab has no ID');

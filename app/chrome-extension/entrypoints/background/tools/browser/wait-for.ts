@@ -248,7 +248,17 @@ abstract class WaitToolsBase extends BaseBrowserToolExecutor {
   ): Promise<WaitEvaluation> {
     const startedAt = Date.now();
     const deadline = startedAt + this.getTimeoutMs(args);
+    // Only a single-frame helper wait can attribute a missing receiver to a specific document.
+    const receiver =
+      args.condition.kind === 'text' ||
+      (args.condition.kind === 'element' &&
+        args.condition.state !== 'exists' &&
+        args.frameId !== undefined)
+        ? { tabId: tab.id!, frameId: args.frameId ?? 0 }
+        : undefined;
     for (;;) {
+      throwIfAborted(executionContext?.signal);
+      const documentId = receiver && (await chrome.webNavigation.getFrame(receiver))?.documentId;
       throwIfAborted(executionContext?.signal);
       try {
         const result = await this.evaluateCondition(
@@ -267,6 +277,18 @@ abstract class WaitToolsBase extends BaseBrowserToolExecutor {
         // Only transport/document loss is retryable. A predicate's own exception
         // must not be mistaken for navigation, even if its text looks identical.
         if (
+          receiver &&
+          documentId &&
+          error instanceof DelegatedWaitError &&
+          /^(?:wait_for failed: )?(?:Could not establish connection\. )?Receiving end does not exist\.?$/i.test(
+            message,
+          )
+        ) {
+          // A redirect can replace the helper between injection and sendMessage. A missing
+          // listener in the same document is a real error, not a reason to poll until timeout.
+          const current = await chrome.webNavigation.getFrame(receiver);
+          if (!current?.documentId || current.documentId === documentId) throw error;
+        } else if (
           !observation ||
           ['runtime_error', 'syntax_error'].includes(engineError?.kind || '') ||
           !/(?:\bFRAME_CHANGED:|Frame with ID \d+ was removed|No frame with id \d+|back[- /]forward cache|document (?:was |is )?unloaded|message (?:port|channel) closed)/i.test(

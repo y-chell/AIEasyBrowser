@@ -1,6 +1,6 @@
 {
   "name": "aieasybrowser-bridge",
-  "version": "0.5.12",
+  "version": "0.5.13",
   "description": "AIEasyBrowser Native Messaging bridge",
   "main": "dist/index.js",
   "bin": {
