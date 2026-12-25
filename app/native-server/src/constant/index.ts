@@ -15,6 +15,8 @@ export const NATIVE_SERVER_PORT = DEFAULT_SERVER_PORT;
 const packageJson = require('../../package.json') as { version: string };
 export const BRIDGE_VERSION = packageJson.version;
 
+export const SCAN_TRUNCATION_REASONS = ['controls', 'text', 'tables', 'other'] as const;
+
 // Timeout constants (in milliseconds)
 export const TIMEOUTS = {
   DEFAULT_REQUEST_TIMEOUT: 15000,

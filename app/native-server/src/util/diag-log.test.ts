@@ -120,12 +120,16 @@ describe('diagnostic log records', () => {
       tool: 'chrome_click_element target=secret-form-value',
       session: 'session with spaces and 中文',
       code: 'Error: clipboard CLIPBOARD_VALUE_FIXTURE',
+      truncated: true,
+      // @ts-expect-error runtime callers can bypass the reason allowlist type
+      truncationReasons: ['tables', 'PRIVATE', 'text', 'text'],
     });
 
     const [record] = readRecords();
     expect(record.tool).toBe('invalid');
     expect(record.session).toBe('invalid');
     expect(record.code).toBe('invalid');
+    expect(record.truncationReasons).toEqual(['text', 'tables']);
     expect(JSON.stringify(record)).not.toContain('CLIPBOARD_VALUE_FIXTURE');
     expect(JSON.stringify(record)).not.toContain('secret-form-value');
   });

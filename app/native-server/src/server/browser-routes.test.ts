@@ -108,6 +108,7 @@ describe('local CLI usage delivery', () => {
       { event: 'command.done' },
       { workspace: 'a path' },
       { tool: 'PRIVATE' },
+      { truncated: true, truncationReasons: ['PRIVATE'] },
     ]) {
       expect((await submit({ ...row, ...extra })).statusCode).toBe(400);
     }

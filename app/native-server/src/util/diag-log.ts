@@ -14,6 +14,7 @@
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { SCAN_TRUNCATION_REASONS } from '../constant';
 import { getLogDir } from '../scripts/utils';
 
 export const LOG_FILE_NAME = 'native-server.log';
@@ -59,6 +60,7 @@ export interface LogFields {
   ok?: boolean;
   outputBytes?: number;
   truncated?: boolean;
+  truncationReasons?: (typeof SCAN_TRUNCATION_REASONS)[number][];
   outputTruncated?: boolean;
   checkRequested?: boolean;
 }
@@ -368,6 +370,11 @@ export function log(level: LogLevel, fields: LogFields, reportFailure = true): E
   }
   for (const field of ['ok', 'truncated', 'outputTruncated', 'checkRequested'] as const) {
     if (typeof fields[field] === 'boolean') record[field] = fields[field];
+  }
+  const reasons = fields.truncationReasons;
+  if (fields.truncated === true && Array.isArray(reasons)) {
+    const allowed = SCAN_TRUNCATION_REASONS.filter((reason) => reasons.includes(reason));
+    if (allowed.length) record.truncationReasons = allowed;
   }
   if (
     typeof fields.outputBytes === 'number' &&

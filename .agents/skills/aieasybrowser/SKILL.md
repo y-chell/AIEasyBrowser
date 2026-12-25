@@ -59,7 +59,7 @@ Never replay a mutation because a check, rescan, or screenshot failed. If `actio
 
 ## Reading text, tables and images
 
-Scans include bounded visible controls and important text. Short paragraphs in main content, forms and dialogs can be returned as ordinary text; they are not proof of success. A missing item with `truncated:true`, `errors`, or `match.status:"incomplete"` needs a narrower scope, a larger budget, or an explicit query.
+Scans include bounded visible controls and important text. Short paragraphs in main content, forms and dialogs can be returned as ordinary text; they are not proof of success. When `truncated:true`, check `truncationReasons`. For `controls`, narrow the search or use the suggested `--limit`. For `text`, use `--text` only if you need more text. For `tables`, scope the scan or read a known table directly. `other` covers auxiliary scan data. Text or table truncation does not invalidate a `unique` control match. Check `errors` and `match.status` before relying on missing controls.
 
 Scans may include up to five visible native table candidates in `tables`, with `selector`, `frameId`, and optional labels or headers. Read one explicitly:
 

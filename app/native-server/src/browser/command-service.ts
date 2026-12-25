@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { TOOL_SCHEMAS, type BrowserToolResult } from 'aieasybrowser-shared';
 import type { NativeMessagingHost } from '../native-messaging-host';
-import { BRIDGE_VERSION } from '../constant';
+import { BRIDGE_VERSION, SCAN_TRUNCATION_REASONS } from '../constant';
 import {
   browserCommandSchema,
   browserFailure,
@@ -560,14 +560,17 @@ export class BrowserCommandService {
     const text: Record<string, unknown>[] = [];
     const frames: Record<string, unknown>[] = [];
     const tables: Record<string, unknown>[] = [];
-    let tablesTruncated = false;
     let matchedAtLeast = 0;
-    let incomplete = false;
     const refs = new Map<string, ElementTarget>();
     const documents = new Map<number, string>();
     const scanHints: Record<string, unknown>[] = [];
     const errors: string[] = Array.isArray(payload.errors) ? payload.errors.slice(0, 10) : [];
-    let truncated = (payload.errors?.length ?? 0) > errors.length || payload.frames.length > 20;
+    const truncated = {
+      controls: false,
+      text: false,
+      tables: false,
+      other: (payload.errors?.length ?? 0) > errors.length || payload.frames.length > 20,
+    };
     for (const frame of payload.frames) {
       if (
         !isRecord(frame) ||
@@ -581,10 +584,10 @@ export class BrowserCommandService {
         );
       }
       documents.set(frame.frameId, frame.documentId);
-      tablesTruncated ||= frame.tablesTruncated === true;
+      truncated.tables ||= frame.tablesTruncated === true;
       for (const table of Array.isArray(frame.tables) ? frame.tables : []) {
         if (tables.length === 5) {
-          tablesTruncated = true;
+          truncated.tables = true;
           break;
         }
         if (
@@ -614,10 +617,7 @@ export class BrowserCommandService {
         });
       for (const element of Array.isArray(frame.elements) ? frame.elements : []) {
         if (!isRecord(element) || typeof element.ref !== 'string') continue;
-        if (elements.length >= options.limit) {
-          truncated = true;
-          break;
-        }
+        if (elements.length >= options.limit) break;
         const ref = `${session.id}.${session.revision}.${elements.length + 1}`;
         refs.set(ref, { ref: element.ref, frameId: frame.frameId, documentId: frame.documentId });
         const attrs = isRecord(element.attrs) ? element.attrs : {};
@@ -696,10 +696,7 @@ export class BrowserCommandService {
       }
       for (const block of Array.isArray(frame.textBlocks) ? frame.textBlocks : []) {
         if (!isRecord(block)) continue;
-        if (text.length >= options.text) {
-          truncated = true;
-          break;
-        }
+        if (text.length >= options.text) break;
         text.push({
           frameId: frame.frameId,
           tag: block.tag,
@@ -714,7 +711,6 @@ export class BrowserCommandService {
             : {}),
         });
       }
-      truncated ||= Object.values(frame.truncated || {}).some((value) => value === true);
       const returnedElements = elements.length - elementsBefore;
       const returnedText = text.length - textBefore;
       const lowerBound = (value: unknown, returned: number) =>
@@ -723,32 +719,56 @@ export class BrowserCommandService {
           : returned;
       const matchedElements = lowerBound(frame.counts?.elements, frame.elements?.length ?? 0);
       matchedAtLeast += matchedElements;
-      incomplete ||= frame.truncated?.elements === true || matchedElements > returnedElements;
       const matchedText = lowerBound(frame.counts?.textBlocks, frame.textBlocks?.length ?? 0);
-      if (
-        scanHints.length < 5 &&
-        ((frame.elements?.length ?? 0) > returnedElements ||
-          (frame.textBlocks?.length ?? 0) > returnedText ||
-          Object.values(frame.truncated || {}).some((v) => v === true))
-      ) {
+      const controlsCut = frame.truncated?.elements === true || matchedElements > returnedElements;
+      // Text counts precede filtering and deduplication. Only actual omissions imply a cut.
+      const textCut =
+        frame.truncated?.textBlocks === true || (frame.textBlocks?.length ?? 0) > returnedText;
+      truncated.controls ||= controlsCut;
+      truncated.text ||= textCut;
+      truncated.other ||= Object.entries(frame.truncated || {}).some(
+        ([key, value]) => key !== 'elements' && key !== 'textBlocks' && value === true,
+      );
+      if (scanHints.length < 5 && (controlsCut || textCut)) {
+        const limit = Math.min(SCAN_LIMITS.limit.max, Math.max(options.limit, matchedElements));
+        const nextText =
+          textCut && options.text > 0
+            ? Math.min(SCAN_LIMITS.text.max, Math.max(options.text, matchedText))
+            : options.text;
+        const guidance: string[] = [];
+        if (controlsCut) {
+          if (limit > options.limit)
+            guidance.push(`Use --limit ${limit} for more controls in this frame.`);
+          guidance.push(
+            options.find
+              ? 'Narrow the control search by name, role, context, --frame or --selector.'
+              : 'Target this frame or use --selector to narrow the control scan.',
+          );
+        }
+        if (textCut) {
+          if (options.text === 0) guidance.push('Text was omitted by --text 0.');
+          else if (nextText > options.text)
+            guidance.push(`Use --text ${nextText} only if more text is needed.`);
+          else
+            guidance.push('For more text, target this frame or narrow the scope with --selector.');
+        }
         scanHints.push({
           frameId: frame.frameId,
-          elements: { returned: returnedElements, matchedAtLeast: matchedElements },
-          text: { returned: returnedText, matchedAtLeast: matchedText },
+          elements: {
+            returned: returnedElements,
+            matchedAtLeast: matchedElements,
+            truncated: controlsCut,
+          },
+          text: { returned: returnedText, matchedAtLeast: matchedText, truncated: textCut },
           nextScan: {
             command: 'scan',
             frameId: frame.frameId,
-            limit: Math.min(SCAN_LIMITS.limit.max, Math.max(options.limit, matchedElements)),
-            text:
-              options.text === 0
-                ? 0
-                : Math.min(SCAN_LIMITS.text.max, Math.max(options.text, matchedText)),
+            limit,
+            text: nextText,
             ...(options.selector ? { selector: options.selector } : {}),
             ...(options.find ? { find: options.find } : {}),
           },
-          guidance: options.find
-            ? 'Repeat find with the frame and a larger limit, or narrow the name, role or context.'
-            : 'Counts are lower bounds in this scan scope. Scan this frame with the suggested budget; if still truncated, use --selector with a known unique container or chrome_query_elements.',
+          guidance: guidance.join(' '),
         });
       }
     }
@@ -761,12 +781,13 @@ export class BrowserCommandService {
       status:
         matchedAtLeast > 1
           ? 'multiple'
-          : incomplete || errors.length
+          : truncated.controls || errors.length
             ? 'incomplete'
             : matchedAtLeast
               ? 'unique'
               : 'none',
     };
+    const truncationReasons = SCAN_TRUNCATION_REASONS.filter((reason) => truncated[reason]);
     const page = {
       tabId,
       title: payload.title,
@@ -777,10 +798,11 @@ export class BrowserCommandService {
         : {}),
       elements,
       ...(match ? { match } : {}),
-      ...(tables.length || tablesTruncated ? { tables, tablesTruncated } : {}),
+      ...(tables.length || truncated.tables ? { tables, tablesTruncated: truncated.tables } : {}),
       text,
       frames,
-      truncated: truncated || tablesTruncated || incomplete,
+      truncated: truncationReasons.length > 0,
+      ...(truncationReasons.length ? { truncationReasons } : {}),
       errors,
       ...(scanHints.length ? { scanHints } : {}),
     };
@@ -1075,6 +1097,7 @@ export class BrowserCommandService {
                   observation: {
                     snapshot: page.snapshot,
                     truncated: page.truncated,
+                    truncationReasons: page.truncationReasons,
                     errors: page.errors,
                     scope: page.scope,
                     ...(page.truncated || page.errors.length

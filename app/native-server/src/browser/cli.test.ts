@@ -81,7 +81,13 @@ describe('browser CLI grammar and HTTP transport', () => {
   test('uses a single filtered scan and logs find without recording its inputs', async () => {
     const requestId = randomUUID();
     fetchMock.mockResolvedValue(
-      new Response(JSON.stringify({ ok: true, requestId, result: { truncated: true } })),
+      new Response(
+        JSON.stringify({
+          ok: true,
+          requestId,
+          result: { truncated: true, truncationReasons: ['text'] },
+        }),
+      ),
     );
     expect(
       await parse([
@@ -107,14 +113,18 @@ describe('browser CLI grammar and HTTP transport', () => {
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const record = readUsage().records.find((row) => row.requestId === requestId);
-    expect(record).toMatchObject({ tool: 'find', truncated: true });
+    expect(record).toMatchObject({ tool: 'find', truncated: true, truncationReasons: ['text'] });
     expect(JSON.stringify(record)).not.toContain('PrivateRow');
   });
   test('records change-only truncation and check without requesting a second scan', async () => {
     const requestId = randomUUID();
     fetchMock.mockResolvedValue(
       new Response(
-        JSON.stringify({ ok: true, requestId, result: { observation: { truncated: true } } }),
+        JSON.stringify({
+          ok: true,
+          requestId,
+          result: { observation: { truncated: true, truncationReasons: ['controls', 'tables'] } },
+        }),
       ),
     );
     expect(await parse(['click', 'ref', '--changes', '--expect-text', 'Saved'])).toMatchObject({
@@ -127,6 +137,7 @@ describe('browser CLI grammar and HTTP transport', () => {
     expect(readUsage().records.find((row) => row.requestId === requestId)).toMatchObject({
       tool: 'click',
       truncated: true,
+      truncationReasons: ['controls', 'tables'],
       checkRequested: true,
     });
   });

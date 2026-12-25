@@ -273,6 +273,42 @@ describe('agent discovery and result projections', () => {
       error: { code: 'STALE_REF', details: { recovery: { tabId: 7, next: { command: 'scan' } } } },
     });
   });
+  test('text-only truncation does not weaken a unique find or suggest more controls', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    const frame = fixture.frames[0];
+    Object.assign(frame, { counts: { elements: 1, textBlocks: 13 } });
+    frame.truncated = { textBlocks: true };
+    send.mockImplementation(async () => success({ ...fixture, find }));
+    const lookup = (text: number) => run({ command: 'scan', find, limit: 8, text });
+    const page = (await lookup(3)).result as any;
+    expect(page).toMatchObject({
+      match: { status: 'unique', matchedAtLeast: 1 },
+      truncated: true,
+      truncationReasons: ['text'],
+      scanHints: [
+        {
+          elements: { truncated: false },
+          text: { truncated: true },
+          nextScan: { find, limit: 8, text: 13 },
+          guidance: expect.stringContaining('--text'),
+        },
+      ],
+    });
+    expect(page.scanHints[0].guidance).not.toMatch(/limit|narrow the name/i);
+    frame.textBlocks = [];
+    const omitted = (await lookup(0)).result as any;
+    expect(omitted.scanHints[0]).toMatchObject({
+      nextScan: { limit: 8, text: 0 },
+      guidance: expect.stringContaining('--text 0'),
+    });
+    // Text counts include filtered and duplicate candidates, not just displayable blocks.
+    frame.truncated = {};
+    const complete = (await lookup(3)).result as any;
+    expect(complete).toMatchObject({ truncated: false, match: { status: 'unique' } });
+    expect(complete).not.toHaveProperty('truncationReasons');
+    expect(complete).not.toHaveProperty('scanHints');
+  });
   test('one displayed match is not unique across frames or incomplete searches', async () => {
     await run({ command: 'use', tabId: 7 });
     const fixture = scanFixture();
@@ -282,17 +318,34 @@ describe('agent discovery and result projections', () => {
     expect(await lookup()).toMatchObject({
       result: {
         truncated: true,
+        truncationReasons: ['controls'],
         match: { status: 'multiple', matchedAtLeast: 2 },
         scanHints: [{ nextScan: { find, frameId: 5 } }],
       },
     });
     fixture.frames.pop();
+    Object.assign(fixture.frames[0], { counts: { elements: 1, textBlocks: 20 } });
     fixture.frames[0].truncated = { elements: true };
-    expect(await lookup()).toMatchObject({ result: { match: { status: 'incomplete' } } });
+    expect(await lookup()).toMatchObject({
+      result: {
+        match: { status: 'incomplete' },
+        truncationReasons: ['controls'],
+        scanHints: [
+          {
+            elements: { truncated: true },
+            text: { truncated: false },
+            nextScan: { limit: 1, text: 10 },
+            guidance: expect.stringContaining('--selector'),
+          },
+        ],
+      },
+    });
     fixture.frames[0].truncated = {};
     fixture.errors.push('frame 5 unavailable');
-    expect(await lookup()).toMatchObject({ result: { match: { status: 'incomplete' } } });
-    fixture.frames[0].elements = [];
+    expect(await lookup()).toMatchObject({
+      result: { truncated: false, match: { status: 'incomplete' } },
+    });
+    Object.assign(fixture.frames[0], { elements: [], counts: {} });
     fixture.errors = [];
     expect(await lookup()).toMatchObject({
       result: { match: { status: 'none', matchedAtLeast: 0 }, elements: [] },
@@ -394,7 +447,7 @@ describe('agent discovery and result projections', () => {
       })
     ).result;
     expect(result).toMatchObject({
-      observation: { truncated: true },
+      observation: { truncated: true, truncationReasons: ['controls'] },
       changes: {
         partial: true,
         elements: {
@@ -437,6 +490,30 @@ describe('agent discovery and result projections', () => {
     });
     expect(page.tablesTruncated).toBe(true);
     expect(page.truncated).toBe(true);
+    expect(page.truncationReasons).toEqual(['tables']);
+    expect(page).not.toHaveProperty('scanHints');
+  });
+  test('summarizes all frames even beyond the hint cap without inflating unrelated budgets', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    for (let i = 1; i <= 6; i++) fixture.frames.push(scanFixture(7, 'child-' + i, i).frames[0]);
+    Object.assign(fixture.frames[6], { tablesTruncated: true, truncated: { elements: true } });
+    send.mockResolvedValueOnce(success(fixture));
+    const page = (await run({ command: 'scan', text: 1 })).result as any;
+    expect(page.truncationReasons).toEqual(['controls', 'text', 'tables']);
+    expect(page.scanHints).toHaveLength(5);
+    expect(page.scanHints[0].guidance).not.toMatch(/limit/i);
+    expect(page.scanHints[0].text.truncated).toBe(true);
+    expect(page.scanHints[0].elements.truncated).toBe(false);
+  });
+  test('auxiliary scan caps are not control or text omissions', async () => {
+    await run({ command: 'use', tabId: 7 });
+    const fixture = scanFixture();
+    fixture.frames[0].truncated = { forms: true };
+    send.mockResolvedValueOnce(success(fixture));
+    const page = (await run({ command: 'scan' })).result;
+    expect(page).toMatchObject({ truncated: true, truncationReasons: ['other'] });
+    expect(page).not.toHaveProperty('scanHints');
   });
   test('invalid action suggests op; failed verification suggests observation, not a replay', async () => {
     const ref = await selectedScan();
@@ -656,6 +733,7 @@ describe('bounded scan feedback', () => {
     const result = (await run({ command: 'scan', limit: 1, text: 1 })).result as any;
     expect(result).toMatchObject({
       truncated: true,
+      truncationReasons: ['controls', 'text'],
       scanHints: [
         {
           frameId: 3,

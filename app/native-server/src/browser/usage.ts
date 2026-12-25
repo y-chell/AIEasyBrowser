@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { TOOL_SCHEMAS } from 'aieasybrowser-shared';
 import { z } from 'zod';
-import { BRIDGE_VERSION, getBridgeAuthHeaders } from '../constant';
+import { BRIDGE_VERSION, getBridgeAuthHeaders, SCAN_TRUNCATION_REASONS } from '../constant';
 import { getActiveLogDir, log } from '../util/diag-log';
 import type { BrowserCommandResponse } from './protocol';
 
@@ -85,6 +85,11 @@ export const usageRecordSchema = z.object({
   actionStatus: z.enum(['not_started', 'completed', 'partial', 'unknown']).optional(),
   completed: z.number().int().nonnegative().optional(),
   truncated: z.boolean(),
+  truncationReasons: z
+    .array(z.enum(SCAN_TRUNCATION_REASONS))
+    .min(1)
+    .max(SCAN_TRUNCATION_REASONS.length)
+    .optional(),
   outputTruncated: z.literal(true).optional(),
   checkRequested: z.boolean(),
 });
@@ -177,6 +182,7 @@ export async function recordUsage(
         ? completed
         : undefined,
     truncated: scan.truncated === true,
+    truncationReasons: scan.truncated === true ? scan.truncationReasons : undefined,
     outputTruncated: outputWasTruncated(payload, response, result) ? true : undefined,
     checkRequested: payload.expect !== undefined || payload.command === 'wait',
   });

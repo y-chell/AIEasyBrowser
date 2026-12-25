@@ -116,6 +116,55 @@ async function runInsights() {
         findings.filter((item) => item.kind === 'output_truncated').map((item) => item.evidence),
         [[oversized.requestId]],
       );
+
+      const setPage = (html) =>
+        ok(['eval', 'document.body.innerHTML = ' + JSON.stringify(html) + '; return true']);
+      const button = '<button>Save</button>';
+      const headings = Array.from({ length: 13 }, (_, i) => '<h2>Section ' + i + '</h2>').join('');
+      setPage(button + headings);
+      const lookup = ok(['find', 'Save', '--exact']);
+      const page = lookup.result;
+      assert.equal(page.match.status, 'unique');
+      assert.equal(page.truncated, true);
+      assert.deepEqual(page.truncationReasons, ['text'], JSON.stringify(page.scanHints));
+      const hint = page.scanHints[0];
+      assert.equal(hint.nextScan.limit, 8);
+      assert.equal(hint.nextScan.text, 13);
+      assert.match(hint.guidance, /--text/);
+      assert.doesNotMatch(hint.guidance, /limit/i);
+      const complete = ok(['find', 'Save', '--exact', '--text', '13']).result;
+      assert.equal(complete.truncated, false);
+      assert.equal(complete.scanHints, undefined);
+
+      setPage(button.repeat(2));
+      const controls = ok(['find', 'Save', '--limit', '1']);
+      assert.equal(controls.result.match.status, 'multiple');
+      assert.deepEqual(controls.result.truncationReasons, ['controls']);
+      assert.equal(controls.result.scanHints[0].nextScan.limit, 2);
+      // Traversal can stop before a second match even when the control budget is not full.
+      ok([
+        'eval',
+        'document.body.innerHTML = "<main><button>Save</button></main>" + "<i></i>".repeat(12000) + "<button>Save</button>"; return true',
+      ]);
+      const incomplete = ok(['find', 'Save']);
+      assert.equal(incomplete.result.match.status, 'incomplete');
+      assert.deepEqual(incomplete.result.truncationReasons, ['controls', 'text']);
+      assert.equal(incomplete.result.scanHints[0].nextScan.limit, 8);
+      assert.doesNotMatch(incomplete.result.scanHints[0].guidance, /--limit/);
+      assert.equal(ok(['find', 'Save', '--selector', 'main']).result.match.status, 'unique');
+
+      setPage('<table><tr><td>1</td></tr></table>'.repeat(6));
+      const tables = ok(['scan']);
+      assert.equal(tables.result.tablesTruncated, true);
+      assert.deepEqual(tables.result.truncationReasons, ['tables']);
+      const report = ok(['insights', '--source', 'test', '--this-session', '--json']).result;
+      const cuts = report.findings.filter((item) => item.kind === 'scan_truncated');
+      assert.equal(cuts.length, 4);
+      for (const sample of [lookup, controls, incomplete, tables]) {
+        const cut = cuts.find((item) => item.evidence.includes(sample.requestId));
+        assert.equal(cut.calls, 1);
+        assert.deepEqual(cut.truncationReasons, sample.result.truncationReasons);
+      }
       return {
         ok: true,
         browserCalls: 6,
@@ -124,6 +173,7 @@ async function runInsights() {
         survivesRotation: true,
         rejectedArgumentsRecorded: true,
         outputTruncationTracked: true,
+        scanTruncationReasons: true,
       };
     },
     async () => {

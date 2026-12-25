@@ -67,7 +67,7 @@ describe('automatic CLI usage metadata', () => {
         result: {
           actionStatus: 'completed',
           completed: 1,
-          page: { truncated: true, text: 'PAGE_SECRET' },
+          page: { truncated: true, truncationReasons: ['tables'], text: 'PAGE_SECRET' },
           view: { imagePath: 'PRIVATE_PATH' },
         },
       },
@@ -96,6 +96,7 @@ describe('automatic CLI usage metadata', () => {
         durationMs: 13,
         outputBytes: 91,
         truncated: true,
+        truncationReasons: ['tables'],
         checkRequested: true,
         actionStatus: 'completed',
         completed: 1,
@@ -105,7 +106,10 @@ describe('automatic CLI usage metadata', () => {
   test('does not interpret arbitrary page data as usage fields or log unknown tool names', async () => {
     await recordUsage(
       { command: 'call', tool: 'PRIVATE_TOOL' },
-      { ok: true, result: { truncated: true, page: { truncated: true } } },
+      {
+        ok: true,
+        result: { truncated: true, page: { truncated: true, truncationReasons: ['controls'] } },
+      },
       {
         session: 'fixture',
         endpoint: 'http://localhost/browser',
@@ -120,6 +124,7 @@ describe('automatic CLI usage metadata', () => {
       source: 'test',
     });
     expect(readUsage().records[0]).not.toHaveProperty('outputTruncated');
+    expect(readUsage().records[0]).not.toHaveProperty('truncationReasons');
     expect(fs.readFileSync(getLogFilePath(), 'utf8')).not.toContain('PRIVATE_TOOL');
     expect(
       usageScope('task', 'http://localhost/browser', path.join(directory, 'a')).session,
@@ -275,6 +280,31 @@ describe('usage investigation candidates', () => {
     const rendered = renderInsights(collectInsights({ days: 7, source: 'live' }, now));
     expect(rendered).toContain('phase=expect / actionStatus=completed');
     expect(rendered).toContain('act: 3/3 failed (100.0%)');
+  });
+  test('separates scan cuts by reason in findings and feedback without guessing old records', () => {
+    const lookup = { tool: 'find', truncated: true };
+    const text = row({ ...lookup, truncationReasons: ['text'] });
+    const mixed = row({ ...lookup, truncationReasons: ['controls', 'text'] });
+    const legacy = row(lookup);
+    const complete = row({ tool: 'find' });
+    append(text, mixed, legacy, complete);
+    for (const { requestId } of [text, mixed, legacy])
+      saveFeedback({ ...feedback, requestId }, scope, 'live', now);
+    const report = collectInsights({ days: 7, source: 'live' }, now);
+    expect(report.calls).toBe(4);
+    expect(report.findings).toHaveLength(3);
+    expect(report.feedbackGroups).toHaveLength(3);
+    for (const sample of [text, mixed, legacy]) {
+      const finding = report.findings.find((item) => item.evidence.includes(sample.requestId));
+      expect(finding).toMatchObject({ kind: 'scan_truncated', operation: 'find', calls: 1 });
+      expect(finding?.truncationReasons).toEqual(sample.truncationReasons);
+      expect(report.feedbackGroups.map((group) => group.signal?.truncationReasons)).toContainEqual(
+        sample.truncationReasons,
+      );
+    }
+    expect(renderInsights(report)).toContain('scan_truncated: find / reasons=controls,text');
+    expect(renderInsights(report)).toContain('scan_truncated find / reasons=text');
+    expect(report.warnings).toEqual([]);
   });
   test('counts each completion once, groups failures, flags successful repetition and skips ordinary wait latency', () => {
     const failed = row({ ok: false, code: 'STALE_REF', tool: 'act', durationMs: 6000 });

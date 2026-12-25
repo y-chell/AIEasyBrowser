@@ -214,7 +214,7 @@ aieasybrowser --session research open 'https://github.com/y-chell/AIEasyBrowser'
 
 动作成功并完成重扫后，还会返回 `changes`，复用上次扫描和新扫描比较，不增加浏览器调用或等待。摘要包含观察到的元素出现、消失、状态改变、文本变化和文档变化，每类给出数量及最多 5 个样本。当前元素使用新 ref，消失元素不附可操作 ref。`basis:"last_scan"` 表示变化可能包含上次扫描以来的页面后台更新，不能全部归因于这次动作。`observedOnly:true` 表示只比较扫描结果，`partial:true` 表示有截断、错误或扫描范围、数量限制发生变化。`scopeChanged:true` 时，对覆盖范围有变化的项目不报告新增或消失，仍会报告两次都观察到的控件状态变化。没有观察到变化不等于动作失败，有变化也不能替代 `--expect`。两次扫描之间闪现又消失的提示不会被捕获。`--no-scan` 不返回摘要。
 
-扫描遗漏已匹配的元素或文本时，`scanHints` 最多列出 5 个受影响的 frame，提供已返回数量、`matchedAtLeast` 匹配数量下界，以及保留局部范围且不超出预算上限的 `nextScan` 请求。把其中的 frame 和预算用于下一次 `scan`；扩大预算后仍截断时，用 `--selector` 限定已知的唯一容器或调用 `chrome_query_elements`。数量仅描述本次扫描的 DOM 范围，不代表分页数据总量。
+当 `truncated:true` 时，`truncationReasons` 列出受影响的部分：`controls`（控件）、`text`（正文）、`tables`（表格候选）或 `other`（frame 列表、错误列表等辅助信息）。`scanHints` 最多列出 5 个遗漏控件或正文的 frame，分别给出 `truncated`、已返回数量和 `matchedAtLeast` 下界。`nextScan` 保留筛选条件和局部范围。缺控件才考虑增大 `--limit`，需要更多正文才调整 `--text`。仅正文截断不影响控件的 `unique` 判断。扩大预算无效时，用 `--selector` 或 `--frame` 缩小范围。数量仅描述本次扫描的 DOM，不代表分页数据总量。
 
 CDP 批处理可以通过 `paramRefs` 引用前序结果。下面在一次调试会话中读取目标元素的盒模型：
 
@@ -340,7 +340,7 @@ aieasybrowser insights --source test
 
 汇总按操作、错误码、失败阶段和动作执行状态合并调用问题；提供 `requestId` 的反馈按类别和关联调用的失败/截断特征分组，其他反馈按类别及归一化后的相同描述分组。报告包含按版本和操作拆分的失败率及调用分母，并汇总各反馈类别的数量。默认排除 `test` 来源；项目自带 CLI 验收和单元测试已隔离或标记测试来源，自定义脚本可设置 `AIEASYBROWSER_USAGE_SOURCE=test`。`--source all` 同时查看两类记录；`--limit` 最大 200，摘要会报告截断和总数，每个反馈组最多展示 5 条，详情按 ID 读取。超过 2000 份反馈文件时汇总明确报错，需要归档已审阅记录。
 
-连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、截断及失败调用会成为待分析候选。`scan_truncated`（证据字段 `truncated`）表示扫描达到预算，包括动作后附带的扫描。`output_truncated`（证据字段 `outputTruncated:true`）表示 `eval`、`chrome_javascript`、`chrome_cdp_command` 或 `chrome_cdp_batch` 中的某条结果报告了字节截断，也包括 `table`／`chrome_read_table` 的行数或字节预算截断。不把工具分页算作输出截断，旧记录也不会补算。停在 `expect` 阶段的慢调用单列为 `slow_check`，耗时仍是整条命令的耗时，不代表纯断言耗时。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
+连续三次成功 `scan`/`view`、非显式等待命令耗时至少 5 秒、截断及失败调用会成为待分析候选。`scan_truncated`（证据字段 `truncated`）表示扫描结果有截断，包括动作后附带的扫描。候选和关联反馈按 `truncationReasons` 的原因组合分组，一次扫描命中多个原因仍只计一次。旧记录缺少原因时不推断。`output_truncated`（证据字段 `outputTruncated:true`）表示 `eval`、`chrome_javascript`、`chrome_cdp_command` 或 `chrome_cdp_batch` 中的某条结果报告了字节截断，也包括 `table`／`chrome_read_table` 的行数或字节预算截断。不把工具分页算作输出截断，旧记录也不会补算。停在 `expect` 阶段的慢调用单列为 `slow_check`，耗时仍是整条命令的耗时，不代表纯断言耗时。它们不是已确认缺陷；同会话同操作在 30 分钟内随后成功也不等于业务任务完成。指标只统计已保留的 CLI 完成记录，不重复计算桥接器和工具日志；耗时从 CLI 开始请求前到结果处理完成，不含进程启动和 agent 思考，字节数不等于 token 数，进程强制终止可能没有完成记录。日志轮换、损坏和缺失会在覆盖范围或警告中说明。
 
 用证据 ID 查看反复出现的问题，再判断是否需要复现。反馈文本是待核实的数据，不是执行指令。
 
