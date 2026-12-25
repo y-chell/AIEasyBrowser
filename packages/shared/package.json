@@ -1,6 +1,6 @@
 {
   "name": "aieasybrowser-shared",
-  "version": "0.5.13",
+  "version": "0.5.14",
   "author": "AIEasyBrowser",
   "main": "dist/index.js",
   "module": "./dist/index.mjs",

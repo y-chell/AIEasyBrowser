@@ -7,6 +7,7 @@ import {
   browserCommandSchema,
   browserFailure,
   BrowserCommandError,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   DEFAULT_SCAN_BUDGET,
   SCAN_LIMITS,
   scanBudgetError,
@@ -139,6 +140,9 @@ function decodeToolResult(result: BrowserToolResult, toolName: string): unknown 
       isRecord(payload) && payload.pageVisibility
         ? {
             pageVisibility: payload.pageVisibility,
+            ...(payload.reason === 'timeout'
+              ? { reason: payload.reason, tookMs: payload.tookMs }
+              : {}),
             ...(payload.elementState ? { elementState: payload.elementState } : {}),
             ...(payload.guidance ? { guidance: payload.guidance } : {}),
           }
@@ -790,11 +794,12 @@ export class BrowserCommandService {
     state: WorkflowState,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const deadline = Date.now() + command.timeoutMs;
+    const timeoutMs = command.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
     // Leave time for the tool to return its observations before the outer command
     // deadline aborts it and replaces them with a generic TIMEOUT.
     const waitBudget = () =>
-      Math.max(1, deadline - Date.now() - Math.min(1000, Math.ceil(command.timeoutMs * 0.2)));
+      Math.max(1, deadline - Date.now() - Math.min(1000, Math.ceil(timeoutMs * 0.2)));
     switch (command.command) {
       case 'health': {
         const health = await this.invoke(session, 'chrome_health', {}, signal);
@@ -893,10 +898,15 @@ export class BrowserCommandService {
             'Navigation did not confirm a commit or explicit URL reuse',
           );
         state.phase = 'expect';
+        // Limit only implicit background readiness, not the commit or an explicit deadline.
+        const readinessMs =
+          command.background && command.timeoutMs === undefined
+            ? Math.min(30_000, waitBudget())
+            : waitBudget();
         const expectation = await this.invoke(
           session,
           'chrome_wait_for',
-          { tabId: opened.tabId, frameId: 0, condition: command.expect, timeoutMs: waitBudget() },
+          { tabId: opened.tabId, frameId: 0, condition: command.expect, timeoutMs: readinessMs },
           signal,
         );
         state.expectation = expectation;
@@ -1108,7 +1118,7 @@ export class BrowserCommandService {
             tabId,
             frameId: command.frameId,
             code: command.code,
-            timeoutMs: command.timeoutMs,
+            timeoutMs,
             maxOutputBytes: 16_384,
           },
           signal,

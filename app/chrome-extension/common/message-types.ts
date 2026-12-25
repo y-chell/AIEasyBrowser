@@ -55,6 +55,7 @@ export const TOOL_MESSAGE_TYPES = {
   WAIT_FOR_TEXT: 'waitForText',
   WAIT_FOR_SELECTOR: 'waitForSelector',
   WAIT_FOR_CLICKABLE: 'waitForClickable',
+  EXPIRE_WAIT: 'expireWait',
 } as const;
 
 export type BackgroundMessageType =

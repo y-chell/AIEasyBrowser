@@ -135,7 +135,9 @@ async function runFriction() {
         ]),
         'unmet condition',
       );
-      assert.equal(timeout.error.code, hidden ? 'PAGE_HIDDEN' : 'TIMEOUT');
+      assert.equal(timeout.error.code, 'TIMEOUT');
+      assert.equal(timeout.error.details.pageVisibility.hidden, hidden);
+      assert.equal(timeout.error.details.reason, 'timeout');
       // Start the observation in the old document, then replace it while its listener is pending.
       evaluate('setTimeout(() => { location.href = "/input?arrived=1"; }, 500); return true');
       ok([

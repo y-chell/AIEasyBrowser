@@ -12,7 +12,7 @@ import { screenshotContextManager } from '@/utils/screenshot-context';
 import { cdpSessionManager } from '@/utils/cdp-session-manager';
 import type { BrowserToolExecutionContext } from '../browser-session-context';
 import { dispatchKeyChord, parseKeyChord, type MouseButton } from './cdp-input';
-import { hiddenInputFailure } from '@/utils/page-visibility';
+import { hiddenInputFailure, HIDDEN_WAIT_GUIDANCE } from '@/utils/page-visibility';
 
 interface Coordinates {
   x: number;
@@ -225,9 +225,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
   }
 
   private async waitForAnyFrame(
-    tabId: number,
     frameIds: number[],
-    buildMessage: (frameId: number) => Record<string, unknown>,
+    wait: (frameId: number) => Promise<any>,
   ): Promise<{
     success: boolean;
     frameId?: number;
@@ -255,7 +254,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
       };
 
       for (const candidateFrameId of frameIds) {
-        this.sendMessageToTab(tabId, buildMessage(candidateFrameId), candidateFrameId)
+        wait(candidateFrameId)
           .then((response) => {
             if (resolved) return;
             if (response?.success === true) {
@@ -264,11 +263,13 @@ class ComputerTool extends BaseBrowserToolExecutor {
             }
 
             settled += 1;
-            if (!failureResponse || response?.code === 'PAGE_HIDDEN') failureResponse = response;
             if (response?.reason === 'timeout') {
+              // Prefer a frame that found the target over one that only saw an empty DOM.
+              if (!sawTimeout || response.elementState?.exists) failureResponse = response;
               sawTimeout = true;
             } else if (!firstError) {
               firstError = response?.error || response?.reason || 'unknown error';
+              if (!sawTimeout) failureResponse = response;
             }
 
             if (settled === frameIds.length) {
@@ -300,9 +301,8 @@ class ComputerTool extends BaseBrowserToolExecutor {
   }
 
   private async waitForAllFrames(
-    tabId: number,
     frameIds: number[],
-    buildMessage: (frameId: number) => Record<string, unknown>,
+    wait: (frameId: number) => Promise<any>,
   ): Promise<{
     success: boolean;
     frameId?: number;
@@ -313,11 +313,7 @@ class ComputerTool extends BaseBrowserToolExecutor {
     const results = await Promise.all(
       frameIds.map(async (candidateFrameId) => {
         try {
-          const response = await this.sendMessageToTab(
-            tabId,
-            buildMessage(candidateFrameId),
-            candidateFrameId,
-          );
+          const response = await wait(candidateFrameId);
           return { frameId: candidateFrameId, response };
         } catch (error) {
           return {
@@ -341,15 +337,14 @@ class ComputerTool extends BaseBrowserToolExecutor {
         continue;
       }
 
-      if (!failureResponse || result.response?.code === 'PAGE_HIDDEN') {
-        failureResponse = result.response;
-      }
       if (result.response?.reason === 'timeout') {
+        if (!firstError && !sawTimeout) failureResponse = result.response;
         sawTimeout = true;
         continue;
       }
 
       if (!firstError) {
+        failureResponse = result.response;
         firstError =
           result.error || result.response?.error || result.response?.reason || 'unknown error';
       }
@@ -388,13 +383,37 @@ class ComputerTool extends BaseBrowserToolExecutor {
     const hasNetworkCondition =
       params.network === true || !!urlPattern || !!method || hasStatusCondition;
 
+    const waitInFrame = async (frame: number, message: Record<string, unknown>) => {
+      const timeout = Math.max(0, waitStartedAt + timeoutMs - Date.now());
+      const waitId = crypto.randomUUID();
+      const pending = this.sendMessageToTab(tab.id!, { ...message, timeout, waitId }, frame);
+      if (!timeout) return pending;
+      // Wake the original observer at the deadline even if Chrome throttles page timers.
+      // Its reply (or document-channel error) remains the only result of this wait.
+      const timer = setTimeout(() => {
+        void this.sendMessageToTab(
+          tab.id!,
+          { action: TOOL_MESSAGE_TYPES.EXPIRE_WAIT, waitId },
+          frame,
+        ).catch((error) => console.warn('computer.wait: deadline message failed', error));
+      }, timeout);
+      try {
+        return await pending;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
     const waitFailure = (message: string, response: any): ToolResult => {
-      const code = response?.code || (response?.reason === 'timeout' ? 'TIMEOUT' : undefined);
+      const timedOut = response?.reason === 'timeout';
+      const code = timedOut ? 'TIMEOUT' : response?.code;
+      const guidance =
+        timedOut && response.pageVisibility?.hidden ? HIDDEN_WAIT_GUIDANCE : undefined;
       const elementHint =
         response?.elementState?.exists && response.elementState.visible === false
           ? `Element remains in the DOM but is not visible (${response.elementState.hiddenReason || 'hidden'})`
           : undefined;
-      const detail = [code, message, elementHint, response?.guidance].filter(Boolean).join(': ');
+      const detail = [code, message, elementHint, guidance].filter(Boolean).join(': ');
       return {
         ...createErrorResponse(detail),
         structuredContent: {
@@ -402,9 +421,10 @@ class ComputerTool extends BaseBrowserToolExecutor {
           error: detail,
           code,
           reason: response?.reason,
+          tookMs: Date.now() - waitStartedAt,
           pageVisibility: response?.pageVisibility,
           elementState: response?.elementState,
-          guidance: response?.guidance,
+          guidance,
         },
       };
     };
@@ -421,20 +441,15 @@ class ComputerTool extends BaseBrowserToolExecutor {
           frameIds,
         );
         const appear = params.appear !== false;
-        const resp = await this.sendMessageToTab(
-          tab.id!,
-          {
-            action: TOOL_MESSAGE_TYPES.WAIT_FOR_TEXT,
-            text: params.text,
-            appear,
-            timeout: timeoutMs,
-          },
-          frameId,
-        );
+        const resp = await waitInFrame(frameIds[0], {
+          action: TOOL_MESSAGE_TYPES.WAIT_FOR_TEXT,
+          text: params.text,
+          appear,
+        });
         if (!resp || resp.success !== true) {
           return waitFailure(
             resp && resp.reason === 'timeout'
-              ? `wait_for timed out after ${timeoutMs}ms for text: ${params.text}`
+              ? `wait_for timed out after ${timeoutMs}ms waiting for text to ${appear ? 'appear' : 'disappear'}: ${params.text}`
               : `wait_for failed: ${resp && resp.error ? resp.error : 'unknown error'}`,
             resp,
           );
@@ -475,27 +490,20 @@ class ComputerTool extends BaseBrowserToolExecutor {
           false,
           frameIds,
         );
-        const buildMessage = (_candidateFrameId: number) =>
-          useClickableWait
-            ? {
-                action: TOOL_MESSAGE_TYPES.WAIT_FOR_CLICKABLE,
-                ref: params.ref,
-                selector: params.selector,
-                isXPath: selectorType === 'xpath',
-                timeout: timeoutMs,
-              }
-            : {
-                action: TOOL_MESSAGE_TYPES.WAIT_FOR_SELECTOR,
-                ref: params.ref,
-                selector: params.selector,
-                isXPath: selectorType === 'xpath',
-                visible,
-                timeout: timeoutMs,
-              };
+        const wait = (frame: number) =>
+          waitInFrame(frame, {
+            action: useClickableWait
+              ? TOOL_MESSAGE_TYPES.WAIT_FOR_CLICKABLE
+              : TOOL_MESSAGE_TYPES.WAIT_FOR_SELECTOR,
+            ref: params.ref,
+            selector: params.selector,
+            isXPath: selectorType === 'xpath',
+            visible,
+          });
         const waitResult =
           !useClickableWait && visible === false && frameIds.length > 1
-            ? await this.waitForAllFrames(tab.id!, frameIds, buildMessage)
-            : await this.waitForAnyFrame(tab.id!, frameIds, buildMessage);
+            ? await this.waitForAllFrames(frameIds, wait)
+            : await this.waitForAnyFrame(frameIds, wait);
         const resp = waitResult.response;
         if (!resp || resp.success !== true) {
           if (waitResult.reason === 'timeout' || resp?.reason === 'timeout') {

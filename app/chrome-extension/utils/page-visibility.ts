@@ -7,6 +7,9 @@ export interface PageVisibility {
   error?: string;
 }
 
+export const HIDDEN_WAIT_GUIDANCE =
+  'The document was hidden at timeout. Check the target and condition first; hidden tabs may pause rendering. Do not repeat an already completed action.';
+
 export const PAGE_HIDDEN_GUIDANCE =
   'The page is hidden; rendering and animations may be paused. Restore/show the actual Chrome window and tab, then re-check the condition. Focus requests do not guarantee OS presentation. Do not repeat an already completed action.';
 

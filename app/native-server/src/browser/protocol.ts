@@ -1,11 +1,13 @@
 import { z } from 'zod';
 
+export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+
 const common = {
   session: z
     .string()
     .regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/)
     .default('default'),
-  timeoutMs: z.number().int().min(1).max(120_000).default(60_000),
+  timeoutMs: z.number().int().min(1).max(120_000).optional(),
 };
 const frameId = z.number().int().nonnegative();
 const find = z

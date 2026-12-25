@@ -130,6 +130,20 @@ describe('browser CLI grammar and HTTP transport', () => {
       checkRequested: true,
     });
   });
+  test.each([undefined, 1800, 60_000])(
+    'preserves an omitted versus explicit background open deadline: %s',
+    async (timeoutMs) => {
+      const payload = await parse([
+        'open',
+        'https://fixture.test/new',
+        '--background',
+        '--expect-text',
+        'Ready',
+        ...(timeoutMs === undefined ? [] : ['--timeout', String(timeoutMs)]),
+      ]);
+      expect(payload.timeoutMs).toBe(timeoutMs);
+    },
+  );
   test.each([true, false])(
     'open forwards readiness options in one request and records scan truncation: %s',
     async (truncated) => {

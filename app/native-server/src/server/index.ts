@@ -19,7 +19,11 @@ import {
   type HttpSecurityGuard,
 } from './http-security';
 import { BrowserCommandService } from '../browser/command-service';
-import { BrowserCommandError, browserFailure } from '../browser/protocol';
+import {
+  BrowserCommandError,
+  browserFailure,
+  DEFAULT_COMMAND_TIMEOUT_MS,
+} from '../browser/protocol';
 import { usageLogId, usageRecordSchema } from '../browser/usage';
 import { logger, startTimer } from '../util/diag-log';
 
@@ -125,7 +129,7 @@ export class Server {
         rawTimeout > 0 &&
         rawTimeout <= 120_000
           ? rawTimeout
-          : 60_000;
+          : DEFAULT_COMMAND_TIMEOUT_MS;
       const elapsed = startTimer();
       // Server-generated only. Client-supplied correlation ids would need a schema
       // field and would weaken strict request validation, so none is accepted.

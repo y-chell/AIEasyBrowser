@@ -94,6 +94,11 @@ async function runNavigation() {
         'missing readiness marker',
       );
       assert.equal(failure.phase, 'expect');
+      assert.equal(failure.error.code, 'TIMEOUT');
+      assert.equal(failure.error.details.reason, 'timeout');
+      assert.equal(failure.error.details.pageVisibility.hidden, true);
+      assert.equal(failure.error.details.elementState.exists, false);
+      assert(failure.error.details.tookMs > 0 && failure.error.details.tookMs < 1800);
       assert.equal(failure.actionStatus, 'completed');
       assert.equal(failure.completed, 1);
       assert.equal(failure.error.details?.navigation?.tabId, first.tabId, JSON.stringify(failure));

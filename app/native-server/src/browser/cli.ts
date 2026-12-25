@@ -8,6 +8,7 @@ import { BRIDGE_VERSION, getBridgeBaseUrl, getBridgeAuthHeaders } from '../const
 import {
   BrowserCommandError,
   browserFailure,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   DEFAULT_SCAN_BUDGET,
   FIND_BUDGET,
   SCAN_LIMITS,
@@ -175,7 +176,7 @@ export async function requestBrowserCommand(
           'Bridge did not reply before the client deadline; any sent action may have completed',
         ),
       ),
-    (options.timeout ?? 60_000) + 1_500,
+    (options.timeout ?? DEFAULT_COMMAND_TIMEOUT_MS) + 1_500,
   );
   try {
     controller.signal.throwIfAborted();
@@ -351,9 +352,8 @@ export function registerBrowserCommands(program: Command): void {
     .option('--url <url>', 'Loopback bridge URL (default: configured host/port)')
     .option(
       '--timeout <ms>',
-      'Overall command deadline, 1..120000 ms',
+      'Overall deadline, 1..120000 ms (default: 60000; background open readiness: 30000 unless set)',
       (value) => parseInteger(value, 1, 120_000),
-      60_000,
     );
 
   const run = async (command: Command, payload: Record<string, unknown>) => {

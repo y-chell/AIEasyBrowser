@@ -160,7 +160,76 @@ describe('wait helper visibility', () => {
       pageVisibility: { hidden: true },
     });
   });
-  test('unmet visible wait reports hidden-page diagnosis despite hasFocus=true', async () => {
+  test.each([true, false])(
+    'text presence and timeout are independent of hidden=%s',
+    async (hidden) => {
+      const f = fixture();
+      f.document.hidden = hidden;
+      f.document.visibilityState = hidden ? 'hidden' : 'visible';
+      const found = await f.request({ action: 'waitForText', text: 'Delete complete' });
+      expect(found).toMatchObject({ success: true, tookMs: 0, pageVisibility: { hidden } });
+      expect(found.code).toBeUndefined();
+      expect(vi.getTimerCount()).toBe(0);
+      const missing = f.request({ action: 'waitForText', text: 'Not here' });
+      const remains = f.request({ action: 'waitForText', text: 'Delete complete', appear: false });
+      await vi.advanceTimersByTimeAsync(20);
+      for (const result of await Promise.all([missing, remains])) {
+        expect(result).toMatchObject({
+          success: false,
+          reason: 'timeout',
+          code: 'TIMEOUT',
+          tookMs: 20,
+          pageVisibility: { hidden },
+        });
+        expect(result.guidance).toBeUndefined();
+      }
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
+  test('the worker expires only its own wait when page timers are throttled', async () => {
+    const f = fixture();
+    f.document.hidden = true;
+    f.document.visibilityState = 'hidden';
+    const missing = f.request({
+      action: 'waitForSelector',
+      selector: '#absent',
+      waitId: 'a',
+      timeout: 200,
+    });
+    f.dialog.style.opacity = '0';
+    const later = f.request({
+      action: 'waitForClickable',
+      selector: '#target',
+      waitId: 'b',
+      timeout: 400,
+    });
+    await f.request({ action: 'expireWait', waitId: 'a' });
+    expect(await missing).toMatchObject({
+      code: 'TIMEOUT',
+      elementState: { exists: false },
+      pageVisibility: { hidden: true },
+    });
+    await f.request({ action: 'expireWait', waitId: 'a' });
+    f.dialog.style.opacity = '1';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await later).toMatchObject({
+      success: true,
+      tookMs: 100,
+      elementState: { visible: true },
+    });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  test('an element becoming visible after the deadline cannot satisfy a throttled wait', async () => {
+    const f = fixture();
+    f.dialog.style.opacity = '0';
+    const pending = f.request({ action: 'waitForSelector', selector: '#target', timeout: 200 });
+    vi.setSystemTime(Date.now() + 300);
+    f.dialog.style.opacity = '1';
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await pending).toMatchObject({ success: false, code: 'TIMEOUT' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  test('unmet visible wait keeps hidden-page evidence separate from the element state', async () => {
     const f = fixture();
     f.document.hidden = true;
     f.document.visibilityState = 'hidden';
@@ -170,10 +239,9 @@ describe('wait helper visibility', () => {
     expect(await pending).toMatchObject({
       success: false,
       reason: 'timeout',
-      code: 'PAGE_HIDDEN',
+      code: 'TIMEOUT',
       pageVisibility: { hidden: true, hasFocus: true },
       elementState: { exists: true, visible: false, hiddenReason: 'ancestor:opacity:0' },
-      guidance: expect.stringContaining('Do not repeat an already completed action'),
     });
   });
   test('visible parent text does not resurrect an invisible exiting dialog', async () => {

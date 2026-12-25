@@ -1042,6 +1042,31 @@ describe('named CLI browser workflows', () => {
       });
     },
   );
+  test.each([
+    { background: true, timeoutMs: undefined, budget: 30_000 },
+    { background: false, timeoutMs: undefined, budget: 59_000 },
+    { background: true, timeoutMs: 60_000, budget: 59_000 },
+    { background: true, timeoutMs: 1800, budget: 1440 },
+  ])(
+    'bounds background readiness only without an explicit timeout: %j',
+    async ({ background, timeoutMs, budget }) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+      try {
+        const result = await run({
+          command: 'open',
+          url: 'https://fixture.test/',
+          background,
+          timeoutMs,
+          expect: { kind: 'text', text: 'Ready' },
+        });
+        expect(result.ok).toBe(true);
+        expect(send.mock.calls[0][0].args.timeoutMs).toBe(timeoutMs === 1800 ? 1440 : 59_000);
+        expect(send.mock.calls[1][0].args.timeoutMs).toBe(budget);
+      } finally {
+        clock.mockRestore();
+      }
+    },
+  );
   test('open waits after commit and scans the returned tab in one workflow', async () => {
     const oldRef = await selectedScan();
     send.mockClear();
@@ -1795,11 +1820,13 @@ describe('named CLI browser workflows', () => {
     send.mockResolvedValueOnce(success({ success: true })).mockResolvedValueOnce(
       success({
         success: false,
-        error: 'PAGE_HIDDEN: condition timed out',
-        code: 'PAGE_HIDDEN',
+        error: 'TIMEOUT: condition timed out',
+        code: 'TIMEOUT',
+        reason: 'timeout',
+        tookMs: 4000,
         pageVisibility: { visibilityState: 'hidden', hidden: true, hasFocus: true },
         elementState: { exists: true, visible: false },
-        guidance: 'Show the Chrome window; do not repeat the action.',
+        guidance: 'Check the target and condition first.',
       }),
     );
     const failed = await run({
@@ -1814,8 +1841,12 @@ describe('named CLI browser workflows', () => {
       completed: 1,
       actionStatus: 'completed',
       error: {
-        code: 'PAGE_HIDDEN',
+        code: 'TIMEOUT',
         details: {
+          reason: 'timeout',
+          tookMs: 4000,
+          guidance: 'Check the target and condition first.',
+          recovery: { doNotReplay: true },
           pageVisibility: { hidden: true },
           elementState: { exists: true, visible: false },
         },

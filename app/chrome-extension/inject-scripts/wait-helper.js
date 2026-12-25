@@ -61,15 +61,8 @@
   }
 
   function withDiagnostics(result, el) {
-    const visibility = pageVisibility();
-    const diagnostics = { pageVisibility: visibility };
+    const diagnostics = { pageVisibility: pageVisibility() };
     if (el !== undefined) diagnostics.elementState = elementState(el);
-    // Conditions are evaluated first. A hidden page does not invalidate a successful wait.
-    if (!result.success && result.reason === 'timeout' && visibility.hidden) {
-      diagnostics.code = 'PAGE_HIDDEN';
-      diagnostics.guidance =
-        'The page is hidden; rendering and animations may be paused. Restore/show the actual Chrome window and tab, then re-check the condition. Focus requests do not guarantee OS presentation. Do not repeat an already completed action.';
-    }
     return { ...result, ...diagnostics };
   }
 
@@ -278,10 +271,6 @@
     return null;
   }
 
-  function hasVisibleElement(selector, isXPath) {
-    return !!queryVisibleElement(selector, isXPath);
-  }
-
   function queryClickableElement(selector, isXPath) {
     if (isXPath) {
       const match = queryElement(selector, true);
@@ -347,135 +336,42 @@
     };
   }
 
-  function waitFor({ text, appear = true, timeout = 5000 }) {
+  // A background document's timers can be throttled past the command deadline.
+  // The extension worker can finish just the pending observation with this id.
+  const pendingWaits = new Map();
+
+  function waitForMatch({ timeout, waitId }, findMatch, diagnosticTarget) {
     return new Promise((resolve) => {
       const start = Date.now();
       let resolved = false;
-      let stopWatching = null;
-      let timer = null;
+      let stopWatching;
+      let timer;
 
-      const check = () => {
-        try {
-          const match = findElementByText(text);
-          if (appear) {
-            if (match) {
-              const ref = ensureRefForElement(match);
-              const center = centerOf(match);
-              done({ success: true, matched: { ref, center }, tookMs: Date.now() - start });
-            }
-          } else {
-            // wait for disappearance
-            if (!match) {
-              done({ success: true, matched: null, tookMs: Date.now() - start });
-            }
-          }
-        } catch {}
-      };
-
-      const done = (result) => {
+      const done = (result, el) => {
         if (resolved) return;
         resolved = true;
-        if (stopWatching) stopWatching();
+        if (waitId) pendingWaits.delete(waitId);
+        stopWatching?.();
         clearTimeout(timer);
-        resolve(withDiagnostics(result));
-      };
-
-      // Initial check
-      stopWatching = watchForChanges(check);
-      check();
-      if (!resolved)
-        timer = setTimeout(
-          () => {
-            done({ success: false, reason: 'timeout', tookMs: Date.now() - start });
-          },
-          Math.max(0, timeout),
+        resolve(
+          withDiagnostics({ ...result, tookMs: Date.now() - start }, el ?? diagnosticTarget?.()),
         );
-    });
-  }
-
-  function waitForSelector({ selector, ref, visible = true, timeout = 5000, isXPath = false }) {
-    return new Promise((resolve) => {
-      const start = Date.now();
-      let resolved = false;
-      let stopWatching = null;
-      let timer = null;
-
-      const isMatch = () => {
-        if (ref) {
-          const el = resolveRef(ref);
-          return visible ? (isVisible(el) ? el : null) : isVisible(el) ? null : 'hidden';
-        }
-        if (visible) return queryVisibleElement(selector, isXPath);
-        return hasVisibleElement(selector, isXPath) ? null : 'hidden';
       };
-
-      const done = (result, el = ref ? resolveRef(ref) : queryElement(selector, isXPath)) => {
-        if (resolved) return;
-        resolved = true;
-        if (stopWatching) stopWatching();
-        clearTimeout(timer);
-        resolve(withDiagnostics(result, el));
-      };
-
+      const expire = () => done({ success: false, reason: 'timeout', code: 'TIMEOUT' });
       const check = () => {
-        const el = isMatch();
-        if (el === 'hidden') {
-          done({ success: true, matched: null, tookMs: Date.now() - start });
-          return;
-        }
-        if (el) {
-          const ref = ensureRefForElement(el);
-          const center = centerOf(el);
-          done({ success: true, matched: { ref, center }, tookMs: Date.now() - start }, el);
-        }
+        // undefined means still waiting; null is a successful absence check.
+        const el = findMatch();
+        if (el === undefined) return;
+        const matched = el ? { ref: ensureRefForElement(el), center: centerOf(el) } : null;
+        done({ success: true, matched }, el ?? undefined);
       };
 
-      // initial check
-      stopWatching = watchForChanges(check);
       check();
-      if (!resolved)
-        timer = setTimeout(
-          () => done({ success: false, reason: 'timeout', tookMs: Date.now() - start }),
-          Math.max(0, timeout),
-        );
-    });
-  }
-
-  function waitForClickable({ selector, ref, timeout = 5000, isXPath = false }) {
-    return new Promise((resolve) => {
-      const start = Date.now();
-      let resolved = false;
-      let stopWatching = null;
-      let timer = null;
-
-      const getElement = () => {
-        if (ref) return resolveRef(ref);
-        return queryClickableElement(selector, isXPath);
-      };
-
-      const done = (result, el = ref ? resolveRef(ref) : queryElement(selector, isXPath)) => {
-        if (resolved) return;
-        resolved = true;
-        if (stopWatching) stopWatching();
-        clearTimeout(timer);
-        resolve(withDiagnostics(result, el));
-      };
-
-      const check = () => {
-        const el = getElement();
-        if (!el || !isClickable(el)) return;
-        const ensuredRef = ensureRefForElement(el);
-        const center = centerOf(el);
-        done({ success: true, matched: { ref: ensuredRef, center }, tookMs: Date.now() - start });
-      };
-
-      stopWatching = watchForChanges(check);
-      check();
-      if (!resolved)
-        timer = setTimeout(
-          () => done({ success: false, reason: 'timeout', tookMs: Date.now() - start }),
-          Math.max(0, timeout),
-        );
+      if (resolved) return;
+      if (Date.now() - start >= timeout) return expire();
+      if (waitId) pendingWaits.set(waitId, expire);
+      stopWatching = watchForChanges(() => (Date.now() - start >= timeout ? expire() : check()));
+      timer = setTimeout(expire, Math.max(0, timeout - (Date.now() - start)));
     });
   }
 
@@ -483,6 +379,11 @@
     try {
       if (request && request.action === 'wait_helper_ping') {
         sendResponse({ status: 'pong' });
+        return false;
+      }
+      if (request && request.action === 'expireWait') {
+        pendingWaits.get(request.waitId)?.();
+        sendResponse({ success: true });
         return false;
       }
       if (request && request.action === 'waitForText') {
@@ -493,10 +394,16 @@
           sendResponse({ success: false, error: 'text is required' });
           return true;
         }
-        waitFor({ text, appear, timeout }).then((res) => sendResponse(res));
+        waitForMatch({ timeout, waitId: request.waitId }, () => {
+          const match = findElementByText(text);
+          return Boolean(match) === appear ? match : undefined;
+        }).then(sendResponse);
         return true; // async
       }
-      if (request && request.action === 'waitForSelector') {
+      if (
+        request &&
+        (request.action === 'waitForSelector' || request.action === 'waitForClickable')
+      ) {
         const selector = String(request.selector || '').trim();
         const ref = String(request.ref || '').trim();
         const visible = request.visible !== false; // default true
@@ -506,21 +413,21 @@
           sendResponse({ success: false, error: 'selector or ref is required' });
           return true;
         }
-        waitForSelector({ selector, ref, visible, timeout, isXPath }).then((res) =>
-          sendResponse(res),
-        );
-        return true; // async
-      }
-      if (request && request.action === 'waitForClickable') {
-        const selector = String(request.selector || '').trim();
-        const ref = String(request.ref || '').trim();
-        const timeout = Number(request.timeout ?? 5000);
-        const isXPath = request.isXPath === true;
-        if (!selector && !ref) {
-          sendResponse({ success: false, error: 'selector or ref is required' });
-          return true;
-        }
-        waitForClickable({ selector, ref, timeout, isXPath }).then((res) => sendResponse(res));
+        const target = () => (ref ? resolveRef(ref) : queryElement(selector, isXPath));
+        waitForMatch(
+          { timeout, waitId: request.waitId },
+          () => {
+            if (request.action === 'waitForClickable') {
+              if (!ref) return queryClickableElement(selector, isXPath) ?? undefined;
+              const el = resolveRef(ref);
+              return isClickable(el) ? el : undefined;
+            }
+            const el = ref ? resolveRef(ref) : queryVisibleElement(selector, isXPath);
+            const match = ref && !isVisible(el) ? null : el;
+            return Boolean(match) === visible ? match : undefined;
+          },
+          target,
+        ).then(sendResponse);
         return true; // async
       }
     } catch (e) {

@@ -9,7 +9,7 @@ import { computerTool } from './computer';
 import { javascriptTool } from './javascript';
 import { waitForNetworkIdle } from './network-idle';
 import type { BrowserToolExecutionContext } from '../browser-session-context';
-import { PAGE_HIDDEN_GUIDANCE, readPageVisibility } from '@/utils/page-visibility';
+import { HIDDEN_WAIT_GUIDANCE, readPageVisibility } from '@/utils/page-visibility';
 
 const WAIT_FOR_TOOL_NAME = TOOL_NAMES.BROWSER.WAIT_FOR || 'chrome_wait_for';
 const ASSERT_TOOL_NAME = TOOL_NAMES.BROWSER.ASSERT || 'chrome_assert';
@@ -318,23 +318,29 @@ abstract class WaitToolsBase extends BaseBrowserToolExecutor {
 
   protected async conditionFailure(
     error: unknown,
+    startedAt: number,
     tabId?: number,
     frameId?: number,
     prefix = '',
   ): Promise<ToolResult> {
     if (error instanceof DelegatedWaitError) {
-      // Do not flatten PAGE_HIDDEN / element-state diagnostics into a plain Error string.
+      // Include earlier documents in the elapsed time, not just the last helper attempt.
+      const payload = error.result.structuredContent;
       return {
         ...error.result,
+        ...(payload?.reason === 'timeout'
+          ? { structuredContent: { ...payload, tookMs: Date.now() - startedAt } }
+          : {}),
         content: [{ type: 'text', text: prefix + error.message }],
       };
     }
     const message = prefix + (error instanceof Error ? error.message : 'wait_for failed');
     if (typeof tabId !== 'number' || !message.includes('timed out'))
       return createErrorResponse(message);
+    const tookMs = Date.now() - startedAt;
     const pageVisibility = await readPageVisibility(tabId, frameId);
-    const code = pageVisibility.hidden === true ? 'PAGE_HIDDEN' : 'TIMEOUT';
-    const guidance = code === 'PAGE_HIDDEN' ? PAGE_HIDDEN_GUIDANCE : undefined;
+    const code = 'TIMEOUT';
+    const guidance = pageVisibility.hidden === true ? HIDDEN_WAIT_GUIDANCE : undefined;
     const detail = [code, message, guidance].filter(Boolean).join(': ');
     return {
       ...createErrorResponse(detail),
@@ -343,6 +349,7 @@ abstract class WaitToolsBase extends BaseBrowserToolExecutor {
         error: detail,
         reason: 'timeout',
         code,
+        tookMs,
         pageVisibility,
         guidance,
       },
@@ -840,6 +847,7 @@ class WaitForTool extends WaitToolsBase {
       return createErrorResponse('condition is required for chrome_wait_for');
     }
 
+    const startedAt = Date.now();
     let tab: chrome.tabs.Tab | undefined;
     try {
       tab = await this.resolveTargetTab(args);
@@ -853,7 +861,7 @@ class WaitForTool extends WaitToolsBase {
       });
     } catch (error) {
       if (isAbortError(error)) throw error;
-      return this.conditionFailure(error, tab?.id, args.frameId);
+      return this.conditionFailure(error, startedAt, tab?.id, args.frameId);
     }
   }
 }
@@ -874,6 +882,7 @@ class AssertTool extends WaitToolsBase {
       return createErrorResponse('chrome_assert does not support condition.kind="sleep"');
     }
 
+    const startedAt = Date.now();
     let tab: chrome.tabs.Tab | undefined;
     try {
       tab = await this.resolveTargetTab(args);
@@ -888,7 +897,7 @@ class AssertTool extends WaitToolsBase {
       });
     } catch (error) {
       if (isAbortError(error)) throw error;
-      return this.conditionFailure(error, tab?.id, args.frameId, 'assert failed: ');
+      return this.conditionFailure(error, startedAt, tab?.id, args.frameId, 'assert failed: ');
     }
   }
 }

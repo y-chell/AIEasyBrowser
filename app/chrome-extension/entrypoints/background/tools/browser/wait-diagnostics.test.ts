@@ -21,10 +21,9 @@ const pageVisibility = { visibilityState: 'hidden', hidden: true, hasFocus: true
 const hiddenTimeout = {
   success: false,
   reason: 'timeout',
-  code: 'PAGE_HIDDEN',
+  code: 'TIMEOUT',
   pageVisibility,
   elementState: { exists: true, visible: false, hiddenReason: 'ancestor:opacity:0' },
-  guidance: 'Restore/show the actual Chrome window. Do not repeat an already completed action.',
 };
 beforeEach(() => {
   vi.stubGlobal('chrome', {
@@ -39,6 +38,7 @@ beforeEach(() => {
   vi.mocked(javascriptTool.execute).mockReset();
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -84,7 +84,7 @@ describe('wait/assert diagnostic propagation', () => {
     expect(result.structuredContent?.code).toBeUndefined();
   });
   test.each(['visible', 'hidden'] as const)(
-    'preserves PAGE_HIDDEN across %s multi-frame aggregation and assert',
+    'preserves the unmet element state across %s multi-frame aggregation and assert',
     async (state) => {
       vi.spyOn(computerTool as any, 'sendMessageToTab').mockImplementation(
         async (...args: any[]) =>
@@ -100,16 +100,107 @@ describe('wait/assert diagnostic propagation', () => {
       });
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toMatchObject(hiddenTimeout);
-      expect(result.content[0]).toMatchObject({ text: expect.stringContaining('PAGE_HIDDEN') });
+      expect(result.content[0]).toMatchObject({ text: expect.stringContaining('TIMEOUT') });
+      expect(result.structuredContent?.guidance).toContain('Check the target and condition');
     },
   );
-  test('preserves text timeout diagnosis through wait_for', async () => {
-    vi.spyOn(computerTool as any, 'sendMessageToTab').mockResolvedValue(hiddenTimeout);
+  test.each([true, false])('text wait reports timeout with hidden=%s', async (hidden) => {
+    const visibility = {
+      hidden,
+      hasFocus: !hidden,
+      visibilityState: hidden ? 'hidden' : 'visible',
+    };
+    vi.spyOn(computerTool as any, 'sendMessageToTab').mockResolvedValue({
+      success: false,
+      reason: 'timeout',
+      pageVisibility: visibility,
+    });
     const result = await waitForTool.execute({
       tabId: 7,
-      condition: { kind: 'text', text: 'confirmation' },
+      condition: { kind: 'text', text: 'confirmation', present: false },
     });
-    expect(result.structuredContent).toMatchObject(hiddenTimeout);
+    expect(result.structuredContent).toMatchObject({
+      code: 'TIMEOUT',
+      reason: 'timeout',
+      pageVisibility: visibility,
+      tookMs: expect.any(Number),
+    });
+    expect(result.structuredContent?.error).toContain('disappear');
+    expect(Boolean(result.structuredContent?.guidance)).toBe(hidden);
+  });
+  test('worker deadline includes injection and expires the original frame observer', async () => {
+    vi.useFakeTimers();
+    vi.mocked((computerTool as any).injectContentScript).mockImplementation(
+      () => new Promise((resolve) => setTimeout(resolve, 35)),
+    );
+    let finish!: (value: unknown) => void;
+    const send = vi
+      .spyOn(computerTool as any, 'sendMessageToTab')
+      .mockImplementation(async (...args: any[]) => {
+        if (args[1].action === 'expireWait') {
+          finish(hiddenTimeout);
+          return { success: true };
+        }
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      });
+    const pending = waitForTool.execute({
+      tabId: 7,
+      frameId: 2,
+      timeoutMs: 100,
+      condition: { kind: 'element', selector: '#dialog' },
+    });
+    await vi.advanceTimersByTimeAsync(99);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      7,
+      expect.objectContaining({
+        action: 'waitForSelector',
+        timeout: 65,
+        waitId: expect.any(String),
+      }),
+      2,
+    );
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenLastCalledWith(
+      7,
+      { action: 'expireWait', waitId: (send.mock.calls[0][1] as any).waitId },
+      2,
+    );
+    expect((await pending).structuredContent).toMatchObject({ ...hiddenTimeout, tookMs: 100 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+  test('an immediate text match leaves no deadline message behind', async () => {
+    vi.useFakeTimers();
+    const send = vi
+      .spyOn(computerTool as any, 'sendMessageToTab')
+      .mockResolvedValue({ success: true, pageVisibility });
+    const result = await waitForTool.execute({
+      tabId: 7,
+      timeoutMs: 100,
+      condition: { kind: 'text', text: 'Ready' },
+    });
+    await vi.advanceTimersByTimeAsync(200);
+    expect(result.structuredContent).toMatchObject({ success: true, pageVisibility });
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      7,
+      expect.objectContaining({ action: 'waitForText' }),
+      0,
+    );
+  });
+  test('an all-frame absence check does not mask a frame error with a timeout', async () => {
+    vi.spyOn(computerTool as any, 'sendMessageToTab')
+      .mockResolvedValueOnce(hiddenTimeout)
+      .mockRejectedValueOnce(new Error('frame inaccessible'));
+    const failed = await waitForTool.execute({
+      tabId: 7,
+      condition: { kind: 'element', selector: '#dialog', state: 'hidden' },
+    });
+    expect(failed.isError).toBe(true);
+    expect(failed.content[0]).toMatchObject({
+      text: expect.stringContaining('frame inaccessible'),
+    });
+    expect(failed.structuredContent?.code).not.toBe('TIMEOUT');
   });
   test('diagnoses an unmet JavaScript node-removal condition without replaying an action', async () => {
     vi.mocked(javascriptTool.execute).mockResolvedValue(
@@ -122,11 +213,33 @@ describe('wait/assert diagnostic propagation', () => {
     });
     expect(result.structuredContent).toMatchObject({
       success: false,
-      code: 'PAGE_HIDDEN',
+      code: 'TIMEOUT',
+      reason: 'timeout',
+      tookMs: expect.any(Number),
       pageVisibility,
       guidance: expect.stringContaining('Do not repeat an already completed action'),
     });
   });
+  test.each([false, null])(
+    'a polled timeout does not suggest hidden rendering with hidden=%s',
+    async (hidden) => {
+      vi.mocked(chrome.scripting.executeScript).mockResolvedValue(
+        hidden === null
+          ? []
+          : ([{ result: { visibilityState: 'visible', hidden, hasFocus: false } }] as any),
+      );
+      const result = await waitForTool.execute({
+        tabId: 7,
+        timeoutMs: 10,
+        condition: { kind: 'title', value: 'Missing' },
+      });
+      expect(result.structuredContent).toMatchObject({
+        code: 'TIMEOUT',
+        pageVisibility: { hidden },
+      });
+      expect(result.structuredContent?.guidance).toBeUndefined();
+    },
+  );
   test('a satisfied business predicate succeeds without a page visibility precondition', async () => {
     vi.mocked(javascriptTool.execute).mockResolvedValue(
       createStructuredToolResult({ success: true, result: 'true' }),
